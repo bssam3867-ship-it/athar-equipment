@@ -1,4 +1,4 @@
-// إنشاء حسابات نظام المعدات وإعادة تعيين الرقم السري — صاحب الشركة فقط.
+// إنشاء حسابات نظام المعدات وإعادة تعيين كلمة المرور — صاحب الشركة فقط.
 // service_role يأتي من بيئة Supabase تلقائيًا ولا يوضع في الكود أو الشات.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -25,7 +25,7 @@ Deno.serve(async (req) => {
 
     const b = await req.json();
     const pin = String(b.pin ?? "");
-    if (!/^\d{6,8}$/.test(pin)) return json({ error: "الرقم السري من 6 إلى 8 أرقام" }, 400);
+    if (!/^[A-Za-z0-9!@#$%^&*._+\-]{6,20}$/.test(pin)) return json({ error: "كلمة المرور من 6 إلى 20 حرفًا/رقمًا (حروف إنجليزية وأرقام ورموز آمنة)" }, 400);
 
     if (b.action === "reset_pin") {
       const targetId = String(b.user_id ?? "");
@@ -33,7 +33,7 @@ Deno.serve(async (req) => {
       if (!target || target.role === "owner") return json({ error: "حساب غير صالح" }, 400);
       const { error } = await admin.auth.admin.updateUserById(targetId, { password: pin });
       if (error) return json({ error: error.message }, 400);
-      await admin.from("audit").insert({ actor: me.name, actor_id: user.id, action: "إعادة تعيين رقم سري حساب" });
+      await admin.from("audit").insert({ actor: me.name, actor_id: user.id, action: "إعادة تعيين كلمة مرور حساب" });
       return json({ ok: true });
     }
 

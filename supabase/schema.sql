@@ -424,7 +424,7 @@ grant execute on function public.apply_changes(jsonb) to authenticated;
 -- ===== إنشاء حساب صاحب الشركة (مرة واحدة، بعد إنشاء مستخدم Auth من اللوحة) =====
 -- 1) Authentication > Users > Add user:
 --    Email: id<رقم-هوية-صاحب-الشركة>@equipment.atharaltamayoz.sa
---    Password: الرقم السري (6–8 أرقام) + Auto Confirm
+--    Password: كلمة المرور (6–20 حرفًا/رقمًا) + Auto Confirm
 -- 2) شغّل السطر التالي بعد استبدال الاسم ورقم الهوية (لا ترسلهما في الشات):
 -- insert into public.profiles(id,name,role,national_id)
 -- select id,'اسم صاحب الشركة','owner','1XXXXXXXXX' from auth.users

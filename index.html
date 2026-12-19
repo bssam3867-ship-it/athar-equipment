@@ -13,21 +13,21 @@
 <main>
 <section class="card demo-banner" id="demoBanner"><div class="login-hero"><div class="logo"><span id="loginLogoFallback">⚙</span><img id="loginLogoImg" class="hidden" alt=""></div></div>
 <div class="company-name" data-i18n="company">شركة أثر التميز للمقاولات</div>
-<div class="company-sub" data-i18n="loginSub">نظام المعدات — ادخل برقم الهوية والرقم السري</div>
+<div class="company-sub" data-i18n="loginSub">نظام المعدات — ادخل برقم الهوية وكلمة المرور</div>
 <p>نظام المعدات أونلاين — كل حساب يشوف اللي يخصه بس.</p></section>
 
 <section id="loginView" class="card">
 <label><span data-i18n="nationalId">رقم الهوية / الإقامة</span><input id="nationalId" inputmode="numeric" maxlength="10" placeholder="1xxxxxxxxx"></label>
-<label><span data-i18n="pin">الرقم السري</span><input id="password" type="password" inputmode="numeric" maxlength="8" placeholder="••••••"></label>
+<label><span data-i18n="pin">كلمة المرور</span><input id="password" type="password" maxlength="20" autocomplete="current-password" placeholder="••••••"></label>
 <button id="loginBtn" style="width:100%" data-i18n="login">تسجيل الدخول</button><p id="loginMsg" class="msg"></p>
 <div class="row">
 <button id="showCreateRequestBtn" class="secondary" style="flex:1" data-i18n="createAccount">إنشاء حساب جديد</button>
-<button id="showResetRequestBtn" class="secondary" style="flex:1" data-i18n="forgotPin">نسيت الرقم السري / إعادة تعيين كلمة المرور</button>
+<button id="showResetRequestBtn" class="secondary" style="flex:1" data-i18n="forgotPin">نسيت كلمة المرور / إعادة تعيين كلمة المرور</button>
 </div>
 
 <div id="createRequestView" class="hidden">
 <hr><h2 data-i18n="createAccount">إنشاء حساب جديد</h2>
-<p class="muted" data-i18n="createAccountHint">طلبك يروح لصاحب الشركة/مدير النظام للموافقة، والحساب ما يشتغلش قبل الموافقة. الرقم السري المؤقت يسلَّم لك بعد الاعتماد.</p>
+<p class="muted" data-i18n="createAccountHint">طلبك يروح لصاحب الشركة/مدير النظام للموافقة، والحساب ما يشتغلش قبل الموافقة. كلمة المرور المؤقتة يسلَّم لك بعد الاعتماد.</p>
 <label><span data-i18n="fullName">الاسم بالكامل</span><input id="reqName"></label>
 <label><span data-i18n="nationalId">رقم الهوية / الإقامة</span><input id="reqNationalId" inputmode="numeric" maxlength="10"></label>
 <label><span data-i18n="requestedRole">نوع الحساب</span><select id="reqRole"><option value="supervisor" data-i18n="roleSupervisor">مراقب/مشرف موقع</option><option value="contractor" data-i18n="roleContractor">مقاول / صاحب معدات</option></select></label>
@@ -37,8 +37,8 @@
 </div>
 
 <div id="resetRequestView" class="hidden">
-<hr><h2 data-i18n="forgotPin">نسيت الرقم السري / إعادة تعيين كلمة المرور</h2>
-<p class="muted" data-i18n="resetHint">طلبك يروح لصاحب الشركة/مدير النظام، وهو يعيد تعيين رقمك السري ويسلّمه لك مباشرة. كلمة المرور ما تتغيرش من هنا.</p>
+<hr><h2 data-i18n="forgotPin">نسيت كلمة المرور / إعادة تعيين كلمة المرور</h2>
+<p class="muted" data-i18n="resetHint">طلبك يروح لصاحب الشركة/مدير النظام، وهو يعيد تعيين كلمة مرورك ويسلّمه لك مباشرة. كلمة المرور ما تتغيرش من هنا.</p>
 <label><span data-i18n="fullName">الاسم بالكامل</span><input id="resetReqName"></label>
 <label><span data-i18n="nationalId">رقم الهوية / الإقامة</span><input id="resetReqNationalId" inputmode="numeric" maxlength="10"></label>
 <label><span data-i18n="phoneOptional">رقم الجوال (اختياري)</span><input id="resetReqPhone" inputmode="tel" maxlength="30"></label>
@@ -207,21 +207,21 @@
  <div class="export-row"><button class="secondary hidden" id="removeLogoBtn" data-i18n="removeLogo">إزالة الشعار</button></div>
  <p class="msg" id="logoMsg"></p></div>
  <div class="card hidden" id="accountRequestsCard"><h2 data-i18n="accountRequests">طلبات الحسابات وإعادة التعيين</h2>
- <p class="muted" data-i18n="accountRequestsHint">طلبات إنشاء الحساب وإعادة تعيين الرقم السري المعلّقة. الاعتماد يجهّز بيانات الحساب تحت، وانت تختار الموقع/صاحب المعدات والرقم السري المؤقت.</p>
+ <p class="muted" data-i18n="accountRequestsHint">طلبات إنشاء الحساب وإعادة تعيين كلمة المرور المعلّقة. الاعتماد يجهّز بيانات الحساب تحت، وانت تختار الموقع/صاحب المعدات وكلمة المرور المؤقتة.</p>
  <div id="accountRequestsList" class="list"></div><p class="msg" id="accountRequestsMsg"></p></div>
  <div class="card" id="adminCard"><h2>إدارة الحسابات ومواقع العمل</h2>
-<p class="muted">صاحب الشركة فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. الرقم السري المؤقت يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
+<p class="muted">صاحب الشركة فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. كلمة المرور المؤقتة يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
 <label><span>الاسم</span><input id="newUserName"></label>
 <label><span>رقم الهوية / الإقامة</span><input id="newUserNationalId" inputmode="numeric" maxlength="10"></label>
-<label><span>رقم سري مؤقت (6–8 أرقام)</span><input id="newUserPin" type="password" inputmode="numeric" maxlength="8"></label>
+<label><span>كلمة مرور مؤقتة (6–20 حرفًا/رقمًا)</span><input id="newUserPin" type="password" maxlength="20" autocomplete="current-password"></label>
 <label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="contractor">صاحب معدات / مقاول</option></select></label>
 <label><span>موقع العمل (للمراقب)</span><select id="newUserSite"></select></label>
 <label><span>صاحب المعدات (للمقاول)</span><select id="newUserOwner"></select></label>
 <button id="createUserBtn" style="width:100%">إنشاء الحساب</button><p class="msg" id="createUserMsg"></p>
 <hr><label><span>إضافة موقع عمل</span><input id="newSiteName" placeholder="اسم الموقع"></label>
 <button id="addSiteBtn" class="secondary" style="width:100%">إضافة الموقع</button><p class="msg" id="siteMsg"></p>
-<hr><label><span>إعادة تعيين رقم سري لحساب</span><select id="resetPinUser"></select></label>
-<label><span>الرقم السري الجديد المؤقت</span><input id="resetPinValue" type="password" inputmode="numeric" maxlength="8"></label>
+<hr><label><span>إعادة تعيين كلمة مرور لحساب</span><select id="resetPinUser"></select></label>
+<label><span>كلمة المرور الجديدة المؤقتة</span><input id="resetPinValue" type="password" maxlength="20" autocomplete="current-password"></label>
 <button id="resetPinBtn" class="secondary" style="width:100%">إعادة التعيين</button><p class="msg" id="resetPinMsg"></p></div>
 <div class="card" id="permCard"><h2 data-i18n="permissions">صلاحيات يمنحها صاحب الشركة</h2>
  <p class="muted" data-i18n="permHint">كل الأقسام مخفية عن أي موظف افتراضيًا، حتى المحاسب والموارد البشرية. صاحب الشركة وحده يمنح الصلاحية، فيظهر القسم الممنوح فقط.</p>

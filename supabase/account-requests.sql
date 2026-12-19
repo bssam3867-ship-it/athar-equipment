@@ -1,4 +1,4 @@
--- طلبات إنشاء الحساب وإعادة تعيين الرقم السري — تطبيق المعدات
+-- طلبات إنشاء الحساب وإعادة تعيين كلمة المرور — تطبيق المعدات
 -- شغّل هذا الملف مرة واحدة في Supabase SQL Editor بعد schema.sql.
 -- الأمان: الزائر (anon) يرسل طلبًا فقط عبر RPC، ولا يقرأ أي جدول.
 -- إنشاء الحساب لا يتم إلا بموافقة صاحب الشركة/مدير النظام من داخل التطبيق،
@@ -109,7 +109,7 @@ begin
   if req.id is null then raise exception 'request not found or already processed'; end if;
   insert into public.audit(actor, actor_id, action)
   values (me.name, me.id,
-    case req.kind when 'create' then 'معالجة طلب إنشاء حساب: ' else 'معالجة طلب إعادة تعيين رقم سري: ' end
+    case req.kind when 'create' then 'معالجة طلب إنشاء حساب: ' else 'معالجة طلب إعادة تعيين كلمة مرور: ' end
     || coalesce(nullif(req.full_name,''), req.national_id) || ' — ' || p_status);
 end $$;
 
