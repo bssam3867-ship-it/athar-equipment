@@ -200,6 +200,13 @@ alter table public.logs add column if not exists gravel_trips numeric not null d
 alter table public.logs add column if not exists gravel_trip_price numeric not null default 120;
 alter table public.logs add column if not exists soil_trips numeric not null default 0;
 alter table public.logs add column if not exists soil_trip_price numeric not null default 90;
+alter table public.logs add column if not exists gravel_material_price numeric not null default 0;
+alter table public.logs add column if not exists soil_material_price numeric not null default 0;
+alter table public.logs add column if not exists material_supplier_id text not null default '';
+alter table public.logs add column if not exists material_supplier_name text not null default '';
+alter table public.logs add column if not exists material_transporter_type text not null default 'equipment_owner';
+alter table public.logs add column if not exists material_transporter_id text not null default '';
+alter table public.logs add column if not exists material_transporter_name text not null default '';
 alter table public.logs add column if not exists attachment_photo text not null default '';
 alter table public.logs add column if not exists gps_location text not null default '';
 alter table public.logs add column if not exists rejection_reason text not null default '';
@@ -300,9 +307,11 @@ begin
         'hours',l.hours,'idle_hours',l.idle_hours,'meter_start',l.meter_start,'meter_end',l.meter_end,
         'status',l.status,'notes',l.notes,'created_by',l.created_by,'is_late',l.is_late,
         'late_reason',l.late_reason,'approval_status',l.approval_status,'requires_dual_approval',l.requires_dual_approval,'monitor_approved_by',l.monitor_approved_by,'monitor_approved_at',l.monitor_approved_at,'supervisor_approved_by',l.supervisor_approved_by,'supervisor_approved_at',l.supervisor_approved_at,
-        'pending_edit',case when can_money then l.pending_edit else l.pending_edit - 'gravel_trip_price' - 'soil_trip_price' - 'diesel_liters' - 'diesel_unit_price' - 'deduct_diesel' end,'edit_requested_by',l.edit_requested_by,'edit_requested_at',l.edit_requested_at,
+        'pending_edit',case when can_money then l.pending_edit else l.pending_edit - 'gravel_trip_price' - 'soil_trip_price' - 'gravel_material_price' - 'soil_material_price' - 'diesel_liters' - 'diesel_unit_price' - 'deduct_diesel' end,'edit_requested_by',l.edit_requested_by,'edit_requested_at',l.edit_requested_at,
         'driver_name',l.driver_name,'regular_hours',l.regular_hours,'overtime_hours',l.overtime_hours,'downtime_hours',l.downtime_hours,
-        'gravel_trips',l.gravel_trips,'gravel_trip_price',case when can_money then l.gravel_trip_price else 0 end,'soil_trips',l.soil_trips,'soil_trip_price',case when can_money then l.soil_trip_price else 0 end,
+        'equipment_name',e.name,'equipment_owner_id',e.owner_id,'equipment_owner_name',(select o.name from public.owners o where o.id=e.owner_id),
+        'gravel_trips',l.gravel_trips,'gravel_trip_price',case when can_money then l.gravel_trip_price else 0 end,'gravel_material_price',case when can_money then l.gravel_material_price else 0 end,'soil_trips',l.soil_trips,'soil_trip_price',case when can_money then l.soil_trip_price else 0 end,'soil_material_price',case when can_money then l.soil_material_price else 0 end,
+        'material_supplier_id',l.material_supplier_id,'material_supplier_name',l.material_supplier_name,'material_transporter_type',l.material_transporter_type,'material_transporter_id',l.material_transporter_id,'material_transporter_name',l.material_transporter_name,
         'attachment_photo',l.attachment_photo,'gps_location',l.gps_location,'rejection_reason',l.rejection_reason,
         'calc_mode',l.calc_mode,'billing_unit',l.billing_unit,'ownership_type',l.ownership_type,
         'unit_rate',case when can_money then l.unit_rate else 0 end,'overtime_rate',case when can_money then l.overtime_rate else 0 end,
@@ -310,7 +319,7 @@ begin
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
       where (me.role='owner')
-         or (me.role='contractor' and e.owner_id=me.owner_id and (can_logs or (can_statement and l.approval_status='approved') or (can_report and l.approval_status='approved')))
+         or (me.role='contractor' and ((e.owner_id=me.owner_id and (can_logs or (can_statement and l.approval_status='approved') or (can_report and l.approval_status='approved'))) or (can_statement and l.approval_status='approved' and (l.material_supplier_id=me.owner_id or l.material_transporter_id=me.owner_id))))
          or (me.role<>'contractor' and (
               (can_logs and (me.role<>'supervisor' or l.site_id=me.site_id or l.site_id=any(me.site_ids)))
               or (can_approvals and l.approval_status='pending')
@@ -499,7 +508,7 @@ begin
          and nullif(item->>'meter_end','')::numeric < nullif(item->>'meter_start','')::numeric then raise exception 'meter end before start'; end if;
       insert into public.logs(id,equipment_id,site_id,work_date,hours,idle_hours,meter_start,meter_end,
         status,notes,created_by,is_late,late_reason,approval_status,requires_dual_approval,daily_rate,
-        driver_name,regular_hours,overtime_hours,downtime_hours,gravel_trips,gravel_trip_price,soil_trips,soil_trip_price,
+        driver_name,regular_hours,overtime_hours,downtime_hours,gravel_trips,gravel_trip_price,soil_trips,soil_trip_price,gravel_material_price,soil_material_price,material_supplier_id,material_supplier_name,material_transporter_type,material_transporter_id,material_transporter_name,
         attachment_photo,gps_location,calc_mode,billing_unit,unit_rate,overtime_rate,ownership_type)
       select item->>'id',e.id,item->>'site_id',(item->>'work_date')::date,(item->>'hours')::numeric,
         coalesce((item->>'idle_hours')::numeric,0),
@@ -513,7 +522,15 @@ begin
         greatest(0,coalesce((item->>'gravel_trips')::numeric,0)),
         case when me.role='supervisor' then coalesce((select gravel_trip_price from public.company_profile where id=1),120) else greatest(0,coalesce((item->>'gravel_trip_price')::numeric,(select gravel_trip_price from public.company_profile where id=1),120)) end,
         greatest(0,coalesce((item->>'soil_trips')::numeric,0)),
-        case when me.role='supervisor' then coalesce((select soil_trip_price from public.company_profile where id=1),90) else greatest(0,coalesce((item->>'soil_trip_price')::numeric,(select soil_trip_price from public.company_profile where id=1),90)) end,coalesce(item->>'attachment_photo',''),coalesce(item->>'gps_location',''),
+        case when me.role='supervisor' then coalesce((select soil_trip_price from public.company_profile where id=1),90) else greatest(0,coalesce((item->>'soil_trip_price')::numeric,(select soil_trip_price from public.company_profile where id=1),90)) end,
+        case when me.role='supervisor' then 0 else least(greatest(0,coalesce((item->>'gravel_trip_price')::numeric,(select gravel_trip_price from public.company_profile where id=1),120)),greatest(0,coalesce((item->>'gravel_material_price')::numeric,0))) end,
+        case when me.role='supervisor' then 0 else least(greatest(0,coalesce((item->>'soil_trip_price')::numeric,(select soil_trip_price from public.company_profile where id=1),90)),greatest(0,coalesce((item->>'soil_material_price')::numeric,0))) end,
+        case when exists(select 1 from public.owners o where o.id=item->>'material_supplier_id') then item->>'material_supplier_id' when length(trim(coalesce(item->>'material_supplier_name','')))>0 then '' else e.owner_id end,
+        case when exists(select 1 from public.owners o where o.id=item->>'material_supplier_id') then (select o.name from public.owners o where o.id=item->>'material_supplier_id') when length(trim(coalesce(item->>'material_supplier_name','')))>0 then left(trim(item->>'material_supplier_name'),200) else (select o.name from public.owners o where o.id=e.owner_id) end,
+        case when item->>'material_transporter_type'='other' then 'other' else 'equipment_owner' end,
+        case when item->>'material_transporter_type'='other' and exists(select 1 from public.owners o where o.id=item->>'material_transporter_id') then item->>'material_transporter_id' when item->>'material_transporter_type'='other' then '' else e.owner_id end,
+        case when item->>'material_transporter_type'='other' and exists(select 1 from public.owners o where o.id=item->>'material_transporter_id') then (select o.name from public.owners o where o.id=item->>'material_transporter_id') when item->>'material_transporter_type'='other' then left(trim(coalesce(item->>'material_transporter_name','')),200) else (select o.name from public.owners o where o.id=e.owner_id) end,
+        coalesce(item->>'attachment_photo',''),coalesce(item->>'gps_location',''),
         coalesce(nullif(item->>'calc_mode',''),'spec'),coalesce(nullif(item->>'billing_unit',''),e.billing_unit,'day'),
         coalesce((item->>'unit_rate')::numeric,e.unit_rate,e.daily_rate),coalesce((item->>'overtime_rate')::numeric,e.overtime_rate,e.unit_rate,e.daily_rate),
         coalesce(nullif(item->>'ownership_type',''),e.ownership_type,'rented')
@@ -540,7 +557,14 @@ begin
            or coalesce((item->>'gravel_trips')::numeric,0) is distinct from existing.gravel_trips
            or coalesce((item->>'soil_trips')::numeric,0) is distinct from existing.soil_trips
            or coalesce((item->>'gravel_trip_price')::numeric,existing.gravel_trip_price) is distinct from existing.gravel_trip_price
-           or coalesce((item->>'soil_trip_price')::numeric,existing.soil_trip_price) is distinct from existing.soil_trip_price then
+           or coalesce((item->>'soil_trip_price')::numeric,existing.soil_trip_price) is distinct from existing.soil_trip_price
+           or coalesce((item->>'gravel_material_price')::numeric,existing.gravel_material_price) is distinct from existing.gravel_material_price
+           or coalesce((item->>'soil_material_price')::numeric,existing.soil_material_price) is distinct from existing.soil_material_price
+           or coalesce(item->>'material_supplier_id','') is distinct from existing.material_supplier_id
+           or coalesce(item->>'material_supplier_name','') is distinct from existing.material_supplier_name
+           or coalesce(item->>'material_transporter_type','equipment_owner') is distinct from existing.material_transporter_type
+           or coalesce(item->>'material_transporter_id','') is distinct from existing.material_transporter_id
+           or coalesce(item->>'material_transporter_name','') is distinct from existing.material_transporter_name then
           -- موافقة: صاحب الشركة أو مدير النظام فقط، والسيرفر يطبق القيم المطلوبة المخزنة نفسها
           if not (me.role='owner' and me.can_manage_permissions and trim(coalesce(me.job_title,''))='مدير النظام') then
             raise exception 'edit approval: system administrator only';
@@ -563,7 +587,13 @@ begin
               gravel_trips=greatest(0,coalesce((pend->>'gravel_trips')::numeric,gravel_trips)),
               gravel_trip_price=case when (select role from public.profiles where id=existing.edit_requested_by)='supervisor' then coalesce((select gravel_trip_price from public.company_profile where id=1),120) else greatest(0,coalesce((pend->>'gravel_trip_price')::numeric,gravel_trip_price)) end,
               soil_trips=greatest(0,coalesce((pend->>'soil_trips')::numeric,soil_trips)),
-              soil_trip_price=case when (select role from public.profiles where id=existing.edit_requested_by)='supervisor' then coalesce((select soil_trip_price from public.company_profile where id=1),90) else greatest(0,coalesce((pend->>'soil_trip_price')::numeric,soil_trip_price)) end, attachment_photo=coalesce(nullif(pend->>'attachment_photo',''),attachment_photo),
+              soil_trip_price=case when (select role from public.profiles where id=existing.edit_requested_by)='supervisor' then coalesce((select soil_trip_price from public.company_profile where id=1),90) else greatest(0,coalesce((pend->>'soil_trip_price')::numeric,soil_trip_price)) end,
+              gravel_material_price=case when (select role from public.profiles where id=existing.edit_requested_by)='supervisor' then gravel_material_price else least(greatest(0,coalesce((pend->>'gravel_trip_price')::numeric,gravel_trip_price)),greatest(0,coalesce((pend->>'gravel_material_price')::numeric,gravel_material_price))) end,
+              soil_material_price=case when (select role from public.profiles where id=existing.edit_requested_by)='supervisor' then soil_material_price else least(greatest(0,coalesce((pend->>'soil_trip_price')::numeric,soil_trip_price)),greatest(0,coalesce((pend->>'soil_material_price')::numeric,soil_material_price))) end,
+              material_supplier_id=coalesce(pend->>'material_supplier_id',material_supplier_id), material_supplier_name=left(coalesce(pend->>'material_supplier_name',material_supplier_name),200),
+              material_transporter_type=case when pend->>'material_transporter_type'='other' then 'other' else 'equipment_owner' end,
+              material_transporter_id=coalesce(pend->>'material_transporter_id',material_transporter_id), material_transporter_name=left(coalesce(pend->>'material_transporter_name',material_transporter_name),200),
+              attachment_photo=coalesce(nullif(pend->>'attachment_photo',''),attachment_photo),
               gps_location=coalesce(pend->>'gps_location',gps_location), calc_mode=coalesce(nullif(pend->>'calc_mode',''),calc_mode),
               billing_unit=coalesce(nullif(pend->>'billing_unit',''),billing_unit), unit_rate=coalesce((pend->>'unit_rate')::numeric,unit_rate),
               overtime_rate=coalesce((pend->>'overtime_rate')::numeric,overtime_rate), ownership_type=coalesce(nullif(pend->>'ownership_type',''),ownership_type),
@@ -624,7 +654,9 @@ begin
           (case when me.role='supervisor'
                 then (item->'pending_edit') || jsonb_build_object(
                   'gravel_trip_price',coalesce((select gravel_trip_price from public.company_profile where id=1),120),
-                  'soil_trip_price',coalesce((select soil_trip_price from public.company_profile where id=1),90))
+                  'soil_trip_price',coalesce((select soil_trip_price from public.company_profile where id=1),90),
+                  'gravel_material_price',existing.gravel_material_price,
+                  'soil_material_price',existing.soil_material_price)
                 else item->'pending_edit' end)
           - 'diesel_liters' - 'diesel_unit_price' - 'deduct_diesel',
           edit_requested_by=me.id, edit_requested_at=now()
@@ -645,7 +677,14 @@ begin
          or coalesce((item->>'gravel_trips')::numeric,0) is distinct from existing.gravel_trips
          or coalesce((item->>'soil_trips')::numeric,0) is distinct from existing.soil_trips
          or (me.role<>'supervisor' and coalesce((item->>'gravel_trip_price')::numeric,existing.gravel_trip_price) is distinct from existing.gravel_trip_price)
-         or (me.role<>'supervisor' and coalesce((item->>'soil_trip_price')::numeric,existing.soil_trip_price) is distinct from existing.soil_trip_price) then
+         or (me.role<>'supervisor' and coalesce((item->>'soil_trip_price')::numeric,existing.soil_trip_price) is distinct from existing.soil_trip_price)
+         or (me.role<>'supervisor' and coalesce((item->>'gravel_material_price')::numeric,existing.gravel_material_price) is distinct from existing.gravel_material_price)
+         or (me.role<>'supervisor' and coalesce((item->>'soil_material_price')::numeric,existing.soil_material_price) is distinct from existing.soil_material_price)
+         or coalesce(item->>'material_supplier_id','') is distinct from existing.material_supplier_id
+         or coalesce(item->>'material_supplier_name','') is distinct from existing.material_supplier_name
+         or coalesce(item->>'material_transporter_type','equipment_owner') is distinct from existing.material_transporter_type
+         or coalesce(item->>'material_transporter_id','') is distinct from existing.material_transporter_id
+         or coalesce(item->>'material_transporter_name','') is distinct from existing.material_transporter_name then
         if me.role = 'contractor' or not (me.role='owner' or trim(coalesce(me.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب')) then
           raise exception 'log edit forbidden';
         end if;
@@ -678,7 +717,13 @@ begin
             gravel_trips=greatest(0,coalesce((item->>'gravel_trips')::numeric,gravel_trips)),
             gravel_trip_price=case when me.role='supervisor' then gravel_trip_price else greatest(0,coalesce((item->>'gravel_trip_price')::numeric,gravel_trip_price)) end,
             soil_trips=greatest(0,coalesce((item->>'soil_trips')::numeric,soil_trips)),
-            soil_trip_price=case when me.role='supervisor' then soil_trip_price else greatest(0,coalesce((item->>'soil_trip_price')::numeric,soil_trip_price)) end, attachment_photo=coalesce(nullif(item->>'attachment_photo',''),attachment_photo),
+            soil_trip_price=case when me.role='supervisor' then soil_trip_price else greatest(0,coalesce((item->>'soil_trip_price')::numeric,soil_trip_price)) end,
+            gravel_material_price=case when me.role='supervisor' then gravel_material_price else least(greatest(0,coalesce((item->>'gravel_trip_price')::numeric,gravel_trip_price)),greatest(0,coalesce((item->>'gravel_material_price')::numeric,gravel_material_price))) end,
+            soil_material_price=case when me.role='supervisor' then soil_material_price else least(greatest(0,coalesce((item->>'soil_trip_price')::numeric,soil_trip_price)),greatest(0,coalesce((item->>'soil_material_price')::numeric,soil_material_price))) end,
+            material_supplier_id=coalesce(item->>'material_supplier_id',material_supplier_id), material_supplier_name=left(coalesce(item->>'material_supplier_name',material_supplier_name),200),
+            material_transporter_type=case when item->>'material_transporter_type'='other' then 'other' else 'equipment_owner' end,
+            material_transporter_id=coalesce(item->>'material_transporter_id',material_transporter_id), material_transporter_name=left(coalesce(item->>'material_transporter_name',material_transporter_name),200),
+            attachment_photo=coalesce(nullif(item->>'attachment_photo',''),attachment_photo),
             gps_location=coalesce(item->>'gps_location',gps_location), calc_mode=coalesce(nullif(item->>'calc_mode',''),calc_mode),
             billing_unit=coalesce(nullif(item->>'billing_unit',''),billing_unit), unit_rate=coalesce((item->>'unit_rate')::numeric,unit_rate),
             overtime_rate=coalesce((item->>'overtime_rate')::numeric,overtime_rate), ownership_type=coalesce(nullif(item->>'ownership_type',''),ownership_type),

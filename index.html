@@ -116,6 +116,8 @@
  <div class="subnav no-print"><button id="openLogFormBtn" data-i18n="addLog">تسجيل يومية</button><button data-scroll="logsCard" data-i18n="logs">اليوميات</button></div>
  <div class="card" id="logFormCard"><h2 data-i18n="addLog">تسجيل يومية معدة</h2>
  <p class="muted" data-i18n="logHint">مراقب الموقع يسجل معدات موقعه فقط. صاحب المعدة يقدر يسجل يومية معداته هو فقط، لكنها لازم اعتماد المراقب والمشرف معًا قبل ما تدخل كشف الحساب أو التقرير. اليوم = 8 ساعات، والساعات الجزئية كسور يوم.</p>
+ <label><span>صاحب المعدة</span><select id="logOwner"></select></label>
+ <div class="muted hidden" id="logNoEquipment"></div><button class="secondary hidden" id="logAddEquipmentBtn" type="button">إضافة معدة لصاحب المعدة ده</button>
  <label><span data-i18n="equipment">المعدة</span><select id="logEquipment"></select></label>
  <label><span data-i18n="site">موقع العمل</span><select id="logSite"></select></label>
  <label><span data-i18n="date">التاريخ</span><input id="logDate" type="date"></label>
@@ -130,10 +132,19 @@
  <label><span>اسم السائق</span><input id="logDriverName"></label>
  <div class="row"><label><span>ساعات إضافية</span><input id="logOvertime" type="number" min="0" max="24" step="0.5" value="0"></label>
  <label><span>ساعات أعطال / توقف</span><input id="logDowntime" type="number" min="0" max="24" step="0.5" value="0"></label></div>
+ <h3>حساب مواد الردود والنقل</h3>
+ <div class="row"><label><span>مورد المواد</span><select id="logMaterialSupplier"></select></label>
+ <label><span>اسم مورد آخر (لو مش في القائمة)</span><input id="logMaterialSupplierName" maxlength="200" placeholder="اكتب اسم المورد"></label></div>
+ <div class="row"><label><span>النقل على مين؟</span><select id="logMaterialTransporterType"><option value="equipment_owner">صاحب المعدات</option><option value="other">غيره</option></select></label>
+ <label id="logMaterialTransporterWrap" class="hidden"><span>الناقل</span><select id="logMaterialTransporter"></select></label></div>
+ <label id="logMaterialTransporterNameWrap" class="hidden"><span>اسم ناقل آخر (لو مش في القائمة)</span><input id="logMaterialTransporterName" maxlength="200" placeholder="اكتب اسم الناقل"></label>
+ <p class="muted">سعر الرد شامل المادة والنقل. اكتب منه سعر المادة، والباقي يتحسب نقل تلقائيًا: المادة لحساب المورد، والنقل لصاحب المعدات أو الناقل الآخر حسب اختيارك.</p>
  <div class="row"><label><span>ردود بحص</span><input id="logGravelTrips" type="number" min="0" step="any" value="0"></label>
- <label class="trip-price"><span>سعر رد البحص (ر.س)</span><input id="logGravelPrice" type="number" min="0" step="any" value="120"></label></div>
+ <label class="trip-price"><span>سعر رد البحص شامل (ر.س)</span><input id="logGravelPrice" type="number" min="0" step="any" value="120"></label>
+ <label class="trip-price"><span>منه سعر مادة البحص (ر.س)</span><input id="logGravelMaterialPrice" type="number" min="0" step="any" value="0"></label></div>
  <div class="row"><label><span>ردود تراب</span><input id="logSoilTrips" type="number" min="0" step="any" value="0"></label>
- <label class="trip-price"><span>سعر رد التراب (ر.س)</span><input id="logSoilPrice" type="number" min="0" step="any" value="90"></label></div>
+ <label class="trip-price"><span>سعر رد التراب شامل (ر.س)</span><input id="logSoilPrice" type="number" min="0" step="any" value="90"></label>
+ <label class="trip-price"><span>منه سعر مادة التراب (ر.س)</span><input id="logSoilMaterialPrice" type="number" min="0" step="any" value="0"></label></div>
  <div class="muted" id="logAutoInfo"></div><div class="muted" id="logCalcPreview"></div>
  <label><span>صورة كرت التشغيل / العداد *</span><input id="logPhoto" type="file" accept="image/*" capture="environment"></label>
  <img id="logPhotoPreview" class="thumb hidden" alt="صورة كرت التشغيل">
