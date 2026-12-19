@@ -75,9 +75,17 @@ alter table public.logs add column if not exists monitor_approved_by uuid refere
 alter table public.logs add column if not exists monitor_approved_at timestamptz;
 alter table public.logs add column if not exists supervisor_approved_by uuid references public.profiles(id) on delete restrict;
 alter table public.logs add column if not exists supervisor_approved_at timestamptz;
+alter table public.logs add column if not exists pending_edit jsonb;
+alter table public.logs add column if not exists edit_requested_by uuid references public.profiles(id) on delete restrict;
+alter table public.logs add column if not exists edit_requested_at timestamptz;
 -- أي يومية معلّقة سجلها صاحب معدة/مقاول قبل هذا التحديث تخضع للاعتماد المزدوج.
 update public.logs l set requires_dual_approval=true
 from public.profiles p where p.id=l.created_by and p.role='contractor' and l.approval_status='pending';
+-- AUTO_APPROVE_PENDING: اعتماد المعلّقة الحالية من صاحب الشركة/مدير النظام/مهندس موقع/مراقب.
+update public.logs l set approval_status='approved', requires_dual_approval=false
+from public.profiles p
+where p.id=l.created_by and l.approval_status='pending' and p.role <> 'contractor'
+  and (p.role='owner' or trim(coalesce(p.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب'));
 
 create table if not exists public.vehicles (
   id text primary key,
@@ -235,6 +243,7 @@ begin
         'hours',l.hours,'idle_hours',l.idle_hours,'meter_start',l.meter_start,'meter_end',l.meter_end,
         'status',l.status,'notes',l.notes,'created_by',l.created_by,'is_late',l.is_late,
         'late_reason',l.late_reason,'approval_status',l.approval_status,'requires_dual_approval',l.requires_dual_approval,'monitor_approved_by',l.monitor_approved_by,'monitor_approved_at',l.monitor_approved_at,'supervisor_approved_by',l.supervisor_approved_by,'supervisor_approved_at',l.supervisor_approved_at,
+        'pending_edit',l.pending_edit,'edit_requested_by',l.edit_requested_by,'edit_requested_at',l.edit_requested_at,
         'daily_rate', case when can_money then l.daily_rate else 0 end,
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
@@ -401,14 +410,150 @@ begin
         coalesce(item->>'status','work'),coalesce(item->>'notes',''),me.id,
         (item->>'work_date')::date < current_date,
         case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
-        case when me.role='owner' then 'approved' else 'pending' end,me.role='contractor',e.daily_rate
+        case when me.role <> 'contractor' and (me.role='owner' or trim(coalesce(me.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب')) then 'approved' else 'pending' end,me.role='contractor',e.daily_rate
       from public.equipment e where e.id=item->>'equipment_id';
       if not found then raise exception 'equipment not found'; end if;
       insert into public.audit(actor,actor_id,action)
       values(me.name,me.id,'تسجيل يومية معدة' || case when (item->>'work_date')::date<current_date then ' منسية — سبب التأخير: '||coalesce(item->>'late_reason','') else '' end);
     else
-      -- التعديل المسموح أونلاين: الاعتماد فقط، والسيرفر هو صاحب القرار في الحالة النهائية
-      if item->>'approval_status' is distinct from existing.approval_status
+      -- طلب تعديل يومية: لا يطبق إلا بعد موافقة صاحب الشركة أو مدير النظام، ويظهر له قبل/بعد.
+      if existing.pending_edit is not null and item ? 'pending_edit'
+         and coalesce(item->'pending_edit','null'::jsonb) = 'null'::jsonb then
+        if (item->>'equipment_id') is distinct from existing.equipment_id
+           or (item->>'site_id') is distinct from existing.site_id
+           or (item->>'work_date')::date is distinct from existing.work_date
+           or (item->>'hours')::numeric is distinct from existing.hours
+           or coalesce((item->>'idle_hours')::numeric,0) is distinct from existing.idle_hours
+           or nullif(item->>'meter_start','')::numeric is distinct from existing.meter_start
+           or nullif(item->>'meter_end','')::numeric is distinct from existing.meter_end
+           or coalesce(item->>'status','work') is distinct from existing.status
+           or coalesce(item->>'notes','') is distinct from existing.notes then
+          -- موافقة: صاحب الشركة أو مدير النظام فقط، والسيرفر يطبق القيم المطلوبة المخزنة نفسها
+          if not (me.role='owner' and me.can_manage_permissions) then
+            raise exception 'edit approval: company owner/system administrator only';
+          end if;
+          declare creator public.profiles; pend jsonb := existing.pending_edit; eq_name text; old_eq_name text;
+          begin
+            select * into creator from public.profiles where id=existing.created_by;
+            select name into eq_name from public.equipment where id=pend->>'equipment_id';
+            if eq_name is null then raise exception 'equipment not found'; end if;
+            select name into old_eq_name from public.equipment where id=existing.equipment_id;
+            update public.logs set
+              equipment_id=pend->>'equipment_id', site_id=pend->>'site_id',
+              work_date=(pend->>'work_date')::date, hours=(pend->>'hours')::numeric,
+              idle_hours=coalesce((pend->>'idle_hours')::numeric,0),
+              meter_start=nullif(pend->>'meter_start','')::numeric,
+              meter_end=nullif(pend->>'meter_end','')::numeric,
+              status=coalesce(pend->>'status','work'), notes=coalesce(pend->>'notes',''),
+              is_late=(pend->>'work_date')::date < current_date,
+              late_reason=case when (pend->>'work_date')::date < current_date then coalesce(pend->>'late_reason','') else '' end,
+              daily_rate=case when pend->>'equipment_id' is distinct from existing.equipment_id
+                then (select daily_rate from public.equipment where id=pend->>'equipment_id') else existing.daily_rate end,
+              approval_status=case
+                when creator.role='contractor' then 'pending'
+                when creator.role='owner' or trim(coalesce(creator.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب') then 'approved'
+                else 'pending' end,
+              requires_dual_approval=(creator.role='contractor'),
+              monitor_approved_by=null, monitor_approved_at=null,
+              supervisor_approved_by=null, supervisor_approved_at=null,
+              pending_edit=null, edit_requested_by=null, edit_requested_at=null
+            where id=existing.id;
+            insert into public.audit(actor,actor_id,action) values(me.name,me.id,
+              'موافقة صاحب الشركة/مدير النظام على تعديل يومية — قبل: '||coalesce(old_eq_name,existing.equipment_id)||' · '||existing.site_id||' · '||existing.work_date||' · '||existing.hours||' ساعة · '||existing.status
+              ||' — بعد: '||eq_name||' · '||(pend->>'site_id')||' · '||(pend->>'work_date')||' · '||(pend->>'hours')||' ساعة · '||coalesce(pend->>'status','work'));
+          end;
+        else
+          -- رفض: صاحب الشركة أو مدير النظام فقط (أو إلغاء من طالب التعديل نفسه)
+          if not ((me.role='owner' and me.can_manage_permissions)
+                  or existing.edit_requested_by = me.id) then
+            raise exception 'edit rejection: company owner/system administrator only';
+          end if;
+          insert into public.audit(actor,actor_id,action) values(me.name,me.id,
+            case when existing.edit_requested_by = me.id and me.role <> 'owner'
+              then 'إلغاء طلب تعديل يومية معدة' else 'رفض صاحب الشركة/مدير النظام طلب تعديل يومية معدة' end
+            ||' — المطلوب: '||coalesce(existing.pending_edit->>'equipment_id','')||' · '||coalesce(existing.pending_edit->>'work_date','')||' · '||coalesce(existing.pending_edit->>'hours','')||' ساعة');
+          update public.logs set pending_edit=null, edit_requested_by=null, edit_requested_at=null where id=existing.id;
+        end if;
+      elsif item ? 'pending_edit' and coalesce(item->'pending_edit','null'::jsonb) <> 'null'::jsonb
+         and (item->'pending_edit') is distinct from existing.pending_edit then
+        -- إرسال طلب تعديل: اليومية نفسها لا تتغير، والطلب ينتظر موافقة مدير النظام
+        if (item->>'equipment_id') is distinct from existing.equipment_id
+           or (item->>'site_id') is distinct from existing.site_id
+           or (item->>'work_date')::date is distinct from existing.work_date
+           or (item->>'hours')::numeric is distinct from existing.hours then
+          raise exception 'edit request must not change the log';
+        end if;
+        if not (me.role='owner' and me.can_manage_permissions) then
+          raise exception 'direct log edit: company owner/system administrator only';
+        end if;
+        if me.role='supervisor' and (existing.site_id <> me.site_id or item->'pending_edit'->>'site_id' <> me.site_id) then
+          raise exception 'supervisor site only';
+        end if;
+        if not exists(select 1 from public.equipment where id=item->'pending_edit'->>'equipment_id') then raise exception 'equipment not found'; end if;
+        if not exists(select 1 from public.sites where id=item->'pending_edit'->>'site_id') then raise exception 'site not found'; end if;
+        if (item->'pending_edit'->>'work_date')::date > current_date then raise exception 'future date'; end if;
+        if (item->'pending_edit'->>'work_date')::date < current_date and length(trim(coalesce(item->'pending_edit'->>'late_reason',''))) = 0 then
+          raise exception 'late reason required';
+        end if;
+        update public.logs set pending_edit=item->'pending_edit', edit_requested_by=me.id, edit_requested_at=now()
+        where id=existing.id;
+        insert into public.audit(actor,actor_id,action) values(me.name,me.id,
+          'طلب تعديل يومية معدة بانتظار موافقة صاحب الشركة/مدير النظام — قبل: '||existing.equipment_id||' · '||existing.site_id||' · '||existing.work_date||' · '||existing.hours||' ساعة · '||existing.status
+          ||' — بعد: '||(item->'pending_edit'->>'equipment_id')||' · '||(item->'pending_edit'->>'site_id')||' · '||(item->'pending_edit'->>'work_date')||' · '||(item->'pending_edit'->>'hours')||' ساعة · '||coalesce(item->'pending_edit'->>'status','work'));
+      elsif (item->>'equipment_id') is distinct from existing.equipment_id
+         or (item->>'site_id') is distinct from existing.site_id
+         or (item->>'work_date')::date is distinct from existing.work_date
+         or (item->>'hours')::numeric is distinct from existing.hours
+         or coalesce((item->>'idle_hours')::numeric,0) is distinct from existing.idle_hours
+         or nullif(item->>'meter_start','')::numeric is distinct from existing.meter_start
+         or nullif(item->>'meter_end','')::numeric is distinct from existing.meter_end
+         or coalesce(item->>'status','work') is distinct from existing.status
+         or coalesce(item->>'notes','') is distinct from existing.notes
+         or coalesce(item->>'late_reason','') is distinct from existing.late_reason then
+        if me.role = 'contractor' or not (me.role='owner' or trim(coalesce(me.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب')) then
+          raise exception 'log edit forbidden';
+        end if;
+        if me.role='supervisor' and (existing.site_id <> me.site_id or item->>'site_id' <> me.site_id) then
+          raise exception 'supervisor site only';
+        end if;
+        if not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
+        if (item->>'work_date')::date > current_date then raise exception 'future date'; end if;
+        if (item->>'work_date')::date < current_date and length(trim(coalesce(item->>'late_reason',''))) = 0 then
+          raise exception 'late reason required';
+        end if;
+        declare creator public.profiles; eq_name text; old_eq_name text;
+        begin
+          select * into creator from public.profiles where id=existing.created_by;
+          select name into eq_name from public.equipment where id=item->>'equipment_id';
+          if eq_name is null then raise exception 'equipment not found'; end if;
+          select name into old_eq_name from public.equipment where id=existing.equipment_id;
+          update public.logs set
+            equipment_id=item->>'equipment_id', site_id=item->>'site_id',
+            work_date=(item->>'work_date')::date, hours=(item->>'hours')::numeric,
+            idle_hours=coalesce((item->>'idle_hours')::numeric,0),
+            meter_start=nullif(item->>'meter_start','')::numeric,
+            meter_end=nullif(item->>'meter_end','')::numeric,
+            status=coalesce(item->>'status','work'), notes=coalesce(item->>'notes',''),
+            is_late=(item->>'work_date')::date < current_date,
+            late_reason=case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
+            daily_rate=case when item->>'equipment_id' is distinct from existing.equipment_id
+              then (select daily_rate from public.equipment where id=item->>'equipment_id') else existing.daily_rate end,
+            -- يومية صاحب المعدة ترجع اعتمادًا مزدوجًا بعد التعديل، ويومية الفئات المعتمدة مباشرة تفضل معتمدة.
+            approval_status=case
+              when creator.role='contractor' then 'pending'
+              when creator.role='owner' or trim(coalesce(creator.job_title,'')) in ('صاحب الشركة','مدير النظام','مهندس موقع','مراقب') then 'approved'
+              else 'pending' end,
+            requires_dual_approval=(creator.role='contractor'),
+            monitor_approved_by=null, monitor_approved_at=null,
+            supervisor_approved_by=null, supervisor_approved_at=null,
+            pending_edit=null, edit_requested_by=null, edit_requested_at=null
+          where id=existing.id;
+          insert into public.audit(actor,actor_id,action) values(me.name,me.id,
+            'تعديل يومية معدة — قبل: '||coalesce(old_eq_name,existing.equipment_id)||' · '||existing.site_id||' · '||existing.work_date||' · '||existing.hours||' ساعة · '||existing.status
+            ||' — بعد: '||eq_name||' · '||(item->>'site_id')||' · '||(item->>'work_date')||' · '||(item->>'hours')||' ساعة · '||coalesce(item->>'status','work')
+            ||' — سجلها: '||coalesce(creator.name,'—')||case when trim(coalesce(creator.job_title,''))<>'' then ' — '||trim(creator.job_title) else '' end);
+        end;
+      elsif item->>'approval_status' is distinct from existing.approval_status
          or nullif(item->>'monitor_approved_by','')::uuid is distinct from existing.monitor_approved_by
          or nullif(item->>'supervisor_approved_by','')::uuid is distinct from existing.supervisor_approved_by then
         if existing.approval_status <> 'pending' then raise exception 'log already decided'; end if;
@@ -450,8 +595,6 @@ begin
           insert into public.audit(actor,actor_id,action)
           values(me.name,me.id,'اعتماد/رفض يومية معدة: '||(item->>'approval_status'));
         end if;
-      elsif me.role <> 'owner' then
-        raise exception 'log edit forbidden';
       end if;
     end if;
   end loop;
