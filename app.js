@@ -138,6 +138,17 @@ function renderTabs(){
  document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 }
 function roleName(r){return t('role'+r.charAt(0).toUpperCase()+r.slice(1));}
+function displayTitle(u){
+ const title=String(u?.job_title||'').trim();
+ if(title){
+  if(lang==='en'&&title==='مدير النظام')return 'System administrator';
+  if(lang==='en'&&title==='صاحب الشركة')return 'Company owner';
+  return title;
+ }
+ // توافق مؤقت قبل تشغيل SQL المسميات: بسام مدير نظام بصلاحيات owner كاملة، وليس صاحب الشركة.
+ if(u?.role==='owner'&&/^بسام(?:\s|$)/.test(String(u.name||'').trim()))return lang==='en'?'System administrator':'مدير النظام';
+ return roleName(u.role);
+}
 function statusName(s){return t('st'+s.charAt(0).toUpperCase()+s.slice(1));}
 function chip(s){return `<span class="chip chip-${s}">${t(s)}</span>`;}
 function repeatBadge(n){return n>1?` <span class="chip" title="${t('repeatCount')}">×${n}</span>`:'';}
@@ -169,7 +180,7 @@ function renderHome(){
  const now=new Date();
  $('clock').textContent=now.toLocaleTimeString(lang==='ar'?'ar-SA':'en-US',{hour:'2-digit',minute:'2-digit'});
  $('todayLine').textContent=now.toLocaleDateString(lang==='ar'?'ar-SA':'en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
- $('headerUser').textContent=me?`${me.name} — ${roleName(me.role)}`:'';
+ $('headerUser').textContent=me?`${me.name} — ${displayTitle(me)}`:'';
  $('stEquipment').textContent=visibleEquipment().length;
  $('stPending').textContent=visibleLogs().filter(l=>l.approval_status==='pending').length+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length;
  $('stIdle').textContent=weekLogs().reduce((s,l)=>s+Number(l.idle_hours||0),0);
@@ -412,7 +423,7 @@ function renderAccountRequests(){
  document.querySelectorAll('[data-req-done]').forEach(b=>b.onclick=()=>process(b.dataset.reqDone,'done'));
 }
 function renderAccount(){
- $('accountInfo').innerHTML=`<div><strong>${esc(me.name)}</strong><br>${roleName(me.role)} · ${esc(me.national_id)}<br>
+ $('accountInfo').innerHTML=`<div><strong>${esc(me.name)}</strong><br>${displayTitle(me)} · ${esc(me.national_id)}<br>
  ${isOwner()?t('allEquipment'):isContractor()?t('myEquipment')+' — '+esc(ownerById(me.owner_id)?.name||''):''}</div>
  ${canSeeMoney()?reportData().groups.map(g=>`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(g.owner.name)}</span><strong>${money(g.total)} ${t('sar')}</strong><small>${t('site')}: ${esc(g.sites.join('، '))}</small></div>`).join(''):''}`;
  $('logoCard').style.display=isOwner()?'':'none';applyLogo();
@@ -420,11 +431,11 @@ function renderAccount(){
  $('adminCard').style.display=isOwner()?'':'none';
  if(isOwner()){
   const sel=$('permUser'), cur=sel.value;
-  sel.innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${roleName(u.role)}</option>`).join('');
+  sel.innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${displayTitle(u)}</option>`).join('');
   if(cur&&userById(cur))sel.value=cur;
   $('newUserSite').innerHTML=DB.sites.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
   $('newUserOwner').innerHTML=DB.owners.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
-  $('resetPinUser').innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${roleName(u.role)}</option>`).join('');
+  $('resetPinUser').innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${displayTitle(u)}</option>`).join('');
   const u=userById(sel.value);
   $('permChecks').innerHTML=SECTIONS.map(s=>`<div><label style="margin:4px 0"><input type="checkbox" data-perm="${s}" ${(u?.permissions||[]).includes(s)?'checked':''} style="width:auto"> ${t('perm'+s.charAt(0).toUpperCase()+s.slice(1))}</label></div>`).join('');
   renderAccountRequests();
@@ -622,7 +633,7 @@ $('backupBtn').onclick=()=>ReportExport.saveText('equipment-backup.json','applic
 $('addSiteBtn').onclick=()=>{if(!isOwner())return;const name=$('newSiteName').value.trim();if(!name){$('siteMsg').textContent=t('fillRequired');return;}DB.sites.push({id:nid('site'),name});audit('إضافة موقع عمل: '+name);save();$('newSiteName').value='';$('siteMsg').textContent=t('saved');renderAll();};
 $('createUserBtn').onclick=async()=>{
  if(!isOwner()||!sb)return;
- const body={action:'create',full_name:$('newUserName').value.trim(),national_id:$('newUserNationalId').value.trim(),pin:$('newUserPin').value.trim(),role:$('newUserRole').value,site_id:$('newUserSite').value||null,owner_id:$('newUserOwner').value||null};
+ const body={action:'create',full_name:$('newUserName').value.trim(),job_title:$('newUserJobTitle').value.trim(),national_id:$('newUserNationalId').value.trim(),pin:$('newUserPin').value.trim(),role:$('newUserRole').value,site_id:$('newUserSite').value||null,owner_id:$('newUserOwner').value||null};
  if(!body.full_name||!/^[12]\d{9}$/.test(body.national_id)||!/^[A-Za-z0-9!@#$%^&*._+\-]{6,20}$/.test(body.pin)){$('createUserMsg').textContent='راجع الاسم ورقم الهوية وكلمة المرور (6–20 حرفًا/رقمًا: حروف إنجليزية وأرقام ورموز آمنة)';return;}
  if(body.role==='supervisor'&&!body.site_id){$('createUserMsg').textContent='أضف موقع عمل الأول ثم اختره للمراقب';return;}
  if(body.role==='contractor'&&!body.owner_id){$('createUserMsg').textContent='أضف صاحب معدات الأول ثم اختره للمقاول';return;}
@@ -631,7 +642,7 @@ $('createUserBtn').onclick=async()=>{
  if(error||data?.error){$('createUserMsg').textContent='ما اتعملش الحساب: '+(data?.error||error.message);return;}
  $('createUserMsg').textContent='تم إنشاء الحساب. سلّم كلمة المرور المؤقتة لصاحبه مباشرة.';
  if(pendingCreateRequestId){await sb.rpc('process_account_request',{p_id:pendingCreateRequestId,p_status:'approved'});pendingCreateRequestId=null;await loadAccountRequests();}
- $('newUserName').value='';$('newUserNationalId').value='';$('newUserPin').value='';
+ $('newUserName').value='';$('newUserJobTitle').value='';$('newUserNationalId').value='';$('newUserPin').value='';
  const myId=me.id;await loadState();me=DB.users.find(u=>u.id===myId)||me;renderAll();
 };
 $('resetPinBtn').onclick=async()=>{
@@ -648,5 +659,5 @@ $('resetPinBtn').onclick=async()=>{
 if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{});}
 setInterval(()=>{if(me)renderHome();},30000);
 applyLang();
-window.__eqTest={get DB(){return DB;},loginAs,reportData,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,excelRows,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
+window.__eqTest={get DB(){return DB;},loginAs,displayTitle,reportData,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,excelRows,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
 })();

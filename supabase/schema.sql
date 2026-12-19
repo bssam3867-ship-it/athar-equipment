@@ -20,6 +20,7 @@ create table if not exists public.owners (
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null check (length(trim(name)) > 0),
+  job_title text not null default '' check (length(job_title) <= 100),
   role text not null check (role in ('owner','supervisor','contractor')),
   national_id text not null unique check (national_id ~ '^[12][0-9]{9}$'),
   permissions text[] not null default '{}',
@@ -29,6 +30,9 @@ create table if not exists public.profiles (
   check (role <> 'supervisor' or site_id is not null),
   check (role <> 'contractor' or owner_id is not null)
 );
+
+alter table public.profiles add column if not exists job_title text not null default '';
+-- المسمى الوظيفي للعرض فقط؛ الصلاحيات تبقى من role/permissions.
 
 create table if not exists public.equipment (
   id text primary key,
@@ -184,10 +188,10 @@ begin
   can_drivers := me.role = 'owner' or 'drivers' = any(me.permissions);
 
   select jsonb_build_object(
-    'me', jsonb_build_object('id',me.id,'name',me.name,'role',me.role,'national_id',me.national_id,
+    'me', jsonb_build_object('id',me.id,'name',me.name,'job_title',me.job_title,'role',me.role,'national_id',me.national_id,
       'permissions',to_jsonb(me.permissions),'site_id',me.site_id,'owner_id',me.owner_id),
     'users', coalesce((select jsonb_agg(jsonb_build_object(
-        'id',p.id,'name',p.name,'role',p.role,
+        'id',p.id,'name',p.name,'job_title',p.job_title,'role',p.role,
         'national_id', case when p.id=me.id then p.national_id else '******' || right(p.national_id,4) end,
         'permissions', case when me.role='owner' or p.id=me.id then to_jsonb(p.permissions) else '[]'::jsonb end,
         'site_id',p.site_id,'owner_id',p.owner_id) order by p.name)
@@ -427,6 +431,6 @@ grant execute on function public.apply_changes(jsonb) to authenticated;
 --    Email: id<رقم-هوية-صاحب-الشركة>@equipment.atharaltamayoz.sa
 --    Password: كلمة المرور (6–20 حرفًا/رقمًا) + Auto Confirm
 -- 2) شغّل السطر التالي بعد استبدال الاسم ورقم الهوية (لا ترسلهما في الشات):
--- insert into public.profiles(id,name,role,national_id)
--- select id,'اسم صاحب الشركة','owner','1XXXXXXXXX' from auth.users
+-- insert into public.profiles(id,name,job_title,role,national_id)
+-- select id,'اسم صاحب الشركة','صاحب الشركة','owner','1XXXXXXXXX' from auth.users
 -- where email='id1XXXXXXXXX@equipment.atharaltamayoz.sa';

@@ -205,7 +205,7 @@
 <section id="tab-account" class="tabpage hidden">
  <div class="card"><h2 data-i18n="myAccount">حسابي</h2><div id="accountInfo" class="list"></div></div>
  <div class="card" id="logoCard"><h2 data-i18n="companyLogo">شعار الشركة</h2>
- <p class="muted" data-i18n="logoHint">ارفع شعار الشركة مرة واحدة، وسيظهر في البرنامج ويُطبع في التقرير النهائي A4 وPDF وExcel. صاحب الشركة فقط يرفعه أو يزيله.</p>
+ <p class="muted" data-i18n="logoHint">ارفع شعار الشركة مرة واحدة، وسيظهر في البرنامج ويُطبع في التقرير النهائي A4 وPDF وExcel. صاحب الشركة/مدير النظام فقط يرفعه أو يزيله.</p>
  <div class="logo-preview-wrap"><img id="logoPreview" class="logo-preview hidden" alt=""><div id="logoEmpty" class="logo-empty">⚙</div></div>
  <label class="file-label"><span data-i18n="uploadLogo">رفع / تغيير الشعار</span><input id="logoFile" type="file" accept="image/*"></label>
  <div class="export-row"><button class="secondary hidden" id="removeLogoBtn" data-i18n="removeLogo">إزالة الشعار</button></div>
@@ -214,8 +214,9 @@
  <p class="muted" data-i18n="accountRequestsHint">طلبات إنشاء الحساب وإعادة تعيين كلمة المرور المعلّقة. الاعتماد يجهّز بيانات الحساب تحت، وانت تختار الموقع/صاحب المعدات وكلمة المرور المؤقتة.</p>
  <div id="accountRequestsList" class="list"></div><p class="msg" id="accountRequestsMsg"></p></div>
  <div class="card" id="adminCard"><h2>إدارة الحسابات ومواقع العمل</h2>
-<p class="muted">صاحب الشركة فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. كلمة المرور المؤقتة يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
+<p class="muted">صاحب الشركة/مدير النظام فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. كلمة المرور المؤقتة يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
 <label><span>الاسم</span><input id="newUserName"></label>
+<label><span>المسمى الوظيفي (اختياري)</span><input id="newUserJobTitle" maxlength="100" placeholder="مثال: مدير النظام"></label>
 <label><span>رقم الهوية / الإقامة</span><input id="newUserNationalId" inputmode="numeric" maxlength="10"></label>
 <label><span>كلمة مرور مؤقتة (6–20 حرفًا/رقمًا)</span><input id="newUserPin" type="password" maxlength="20" autocomplete="current-password"></label>
 <label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="contractor">صاحب معدات / مقاول</option></select></label>

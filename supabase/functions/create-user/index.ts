@@ -1,4 +1,4 @@
-// إنشاء حسابات نظام المعدات وإعادة تعيين كلمة المرور — صاحب الشركة فقط.
+// إنشاء حسابات نظام المعدات وإعادة تعيين كلمة المرور — دور owner فقط (صاحب الشركة/مدير النظام).
 // service_role يأتي من بيئة Supabase تلقائيًا ولا يوضع في الكود أو الشات.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -38,9 +38,10 @@ Deno.serve(async (req) => {
     }
 
     const fullName = String(b.full_name ?? "").trim();
+    const jobTitle = String(b.job_title ?? "").trim();
     const nationalId = String(b.national_id ?? "").replace(/\s+/g, "");
     const role = ["supervisor", "contractor"].includes(b.role) ? b.role : "";
-    if (!fullName || !/^[12]\d{9}$/.test(nationalId) || !role) {
+    if (!fullName || jobTitle.length > 100 || !/^[12]\d{9}$/.test(nationalId) || !role) {
       return json({ error: "راجع الاسم ورقم الهوية ونوع الحساب" }, 400);
     }
     const siteId = role === "supervisor" ? String(b.site_id ?? "") : null;
@@ -64,6 +65,7 @@ Deno.serve(async (req) => {
     const { error: pErr } = await admin.from("profiles").insert({
       id: created.user.id,
       name: fullName,
+      job_title: jobTitle,
       role,
       national_id: nationalId,
       site_id: siteId,
