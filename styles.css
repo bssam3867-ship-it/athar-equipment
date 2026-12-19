@@ -474,3 +474,5 @@ table.report th{background:#17304d}
  html{scroll-behavior:auto}
 }
 }
+
+.reset-target{margin:14px 0 8px;padding:12px;border:2px solid var(--amber,#f5a623);border-radius:12px;background:rgba(245,166,35,.12);font-size:1.05rem}

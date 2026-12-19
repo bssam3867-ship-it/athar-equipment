@@ -20,7 +20,7 @@ Deno.serve(async (req) => {
     if (!user) return json({ error: "unauthorized" }, 401);
 
     const admin = createClient(url, service);
-    const { data: me } = await admin.from("profiles").select("role,name").eq("id", user.id).single();
+    const { data: me } = await admin.from("profiles").select("role,name,job_title").eq("id", user.id).single();
     if (!me || me.role !== "owner") return json({ error: "forbidden" }, 403);
 
     const b = await req.json();
@@ -29,12 +29,26 @@ Deno.serve(async (req) => {
 
     if (b.action === "reset_pin") {
       const targetId = String(b.user_id ?? "");
-      const { data: target } = await admin.from("profiles").select("id,role").eq("id", targetId).single();
-      if (!target || target.role === "owner") return json({ error: "حساب غير صالح" }, 400);
-      const { error } = await admin.auth.admin.updateUserById(targetId, { password: pin });
-      if (error) return json({ error: error.message }, 400);
-      await admin.from("audit").insert({ actor: me.name, actor_id: user.id, action: "إعادة تعيين كلمة مرور حساب" });
-      return json({ ok: true });
+      const { data: target, error: targetError } = await admin.from("profiles")
+        .select("id,role,name,job_title,national_id").eq("id", targetId).single();
+      if (targetError || !target) return json({ error: "الحساب المختار غير موجود" }, 400);
+      const { data: authData, error: authError } = await admin.auth.admin.getUserById(targetId);
+      if (authError || !authData?.user) return json({ error: "حساب الدخول غير موجود لهذا المستخدم" }, 400);
+      const expectedEmail = `id${target.national_id}@equipment.atharaltamayoz.sa`;
+      if ((authData.user.email ?? "").toLowerCase() !== expectedEmail.toLowerCase()) {
+        return json({ error: "حساب الدخول لا يطابق رقم هوية الحساب المختار" }, 409);
+      }
+      const { data: updated, error } = await admin.auth.admin.updateUserById(targetId, { password: pin });
+      if (error || updated?.user?.id !== targetId) {
+        return json({ error: error?.message ?? "لم يؤكد السيرفر تعديل كلمة المرور" }, 400);
+      }
+      const title = target.job_title || (target.role === "owner" ? "صاحب الشركة" : target.role === "accountant" ? "محاسب" : "");
+      await admin.from("audit").insert({
+        actor: me.name,
+        actor_id: user.id,
+        action: `إعادة تعيين كلمة مرور: ${target.name}${title ? " — " + title : ""}`,
+      });
+      return json({ ok: true, user_id: target.id, name: target.name, job_title: title });
     }
 
     const fullName = String(b.full_name ?? "").trim();

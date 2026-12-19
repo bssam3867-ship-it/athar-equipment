@@ -488,6 +488,18 @@ async function loadAccountRequests(){
  if(error){accountRequests=[];const m=$('accountRequestsMsg');if(m)m.textContent='طلبات الحسابات محتاجة تشغيل account-requests.sql في Supabase الأول.';return;}
  accountRequests=data||[];
 }
+function resetTargetUser(){return userById($('resetPinUser')?.value);}
+function syncResetTarget(){
+ const u=resetTargetUser(), el=$('resetPinTarget'), btn=$('resetPinBtn');if(!el)return;
+ el.textContent=u?`إعادة تعيين كلمة مرور: ${nameTitle(u)}`:'إعادة تعيين كلمة مرور: اختر الحساب';
+ if(btn)btn.textContent=u?`حفظ كلمة المرور الجديدة لحساب ${nameTitle(u)}`:'إعادة التعيين';
+}
+async function functionError(error,data){
+ if(data?.error)return data.error;
+ try{const body=await error?.context?.clone?.().json();if(body?.error)return body.error;}catch(e){}
+ try{const txt=await error?.context?.clone?.().text();if(txt)return txt;}catch(e){}
+ return error?.message||'خطأ غير معروف';
+}
 function renderAccountRequests(){
  const card=$('accountRequestsCard');if(!card)return;
  card.classList.toggle('hidden',!isOwner());if(!isOwner())return;
@@ -513,9 +525,9 @@ function renderAccountRequests(){
  document.querySelectorAll('[data-req-reset]').forEach(b=>b.onclick=()=>{
   const r=find(b.dataset.reqReset);if(!r)return;
   pendingResetRequestId=r.id;
-  if(r.target_user_id)$('resetPinUser').value=r.target_user_id;
+  if(r.target_user_id&&userById(r.target_user_id))$('resetPinUser').value=r.target_user_id;syncResetTarget();
   $('resetPinValue').value='';$('adminCard').scrollIntoView({behavior:'smooth'});$('resetPinValue').focus();
-  $('resetPinMsg').textContent='طلب إعادة تعيين: حط كلمة المرور الجديدة المؤقتة ثم اضغط إعادة التعيين، وسلّمه لصاحبه مباشرة.';
+  const tu=resetTargetUser();$('resetPinMsg').textContent=tu?`طلب إعادة تعيين كلمة مرور: ${nameTitle(tu)}. حط كلمة المرور الجديدة المؤقتة ثم اضغط الحفظ، وسلّمها لصاحبها مباشرة.`:'طلب إعادة تعيين: اختر الحساب الصحيح أولًا، ثم حط كلمة المرور الجديدة المؤقتة.';
  });
  const process=async(id,status)=>{
   const {error}=await sb.rpc('process_account_request',{p_id:id,p_status:status});
@@ -542,7 +554,7 @@ function renderAccount(){
  if(isOwner()){
   $('newUserSite').innerHTML=DB.sites.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
   $('newUserOwner').innerHTML=DB.owners.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
-  $('resetPinUser').innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(nameTitle(u))}</option>`).join('');
+  const resetSel=$('resetPinUser'), resetCur=resetSel.value;resetSel.innerHTML=DB.users.map(u=>`<option value="${u.id}">${esc(nameTitle(u))}</option>`).join('');if(resetCur&&userById(resetCur))resetSel.value=resetCur;syncResetTarget();
   const editSel=$('editTitleUser'), editCur=editSel.value;
   editSel.innerHTML=DB.users.map(u=>`<option value="${u.id}">${esc(nameTitle(u))}</option>`).join('');
   if(editCur&&userById(editCur))editSel.value=editCur;
@@ -794,20 +806,30 @@ $('createUserBtn').onclick=async()=>{
  if(body.role==='contractor'&&!body.owner_id){$('createUserMsg').textContent='أضف صاحب معدات الأول ثم اختره للمقاول';return;} if(body.role==='accountant'){body.site_id=null;body.owner_id=null;if(!body.job_title)body.job_title='محاسب';}
  $('createUserMsg').textContent='جاري إنشاء الحساب…';
  const {data,error}=await sb.functions.invoke('create-user',{body});
- if(error||data?.error){$('createUserMsg').textContent='ما اتعملش الحساب: '+(data?.error||error.message);return;}
+ if(error||data?.error){$('createUserMsg').textContent='ما اتعملش الحساب: '+await functionError(error,data);return;}
  $('createUserMsg').textContent='تم إنشاء الحساب. سلّم كلمة المرور المؤقتة لصاحبه مباشرة.';
  if(pendingCreateRequestId){await sb.rpc('process_account_request',{p_id:pendingCreateRequestId,p_status:'approved'});pendingCreateRequestId=null;await loadAccountRequests();}
  $('newUserName').value='';$('newUserJobTitle').value='';$('newUserJobTitleCustom').value='';syncJobTitleCustom('newUserJobTitle','newUserJobTitleCustomWrap');$('newUserNationalId').value='';$('newUserPin').value='';
  const myId=me.id;await loadState();me=DB.users.find(u=>u.id===myId)||me;renderAll();
 };
+$('resetPinUser').onchange=()=>{syncResetTarget();$('resetPinMsg').textContent='';};
 $('resetPinBtn').onclick=async()=>{
  if(!isOwner()||!sb)return;
- const body={action:'reset_pin',user_id:$('resetPinUser').value,pin:$('resetPinValue').value.trim()};
- if(!body.user_id||!/^[A-Za-z0-9!@#$%^&*._+\-]{6,20}$/.test(body.pin)){$('resetPinMsg').textContent='اختر الحساب واكتب كلمة مرور من 6–20 حرفًا/رقمًا';return;}
- const {data,error}=await sb.functions.invoke('create-user',{body});
- if(error||data?.error){$('resetPinMsg').textContent='ما اتغيرتش كلمة المرور: '+(data?.error||error.message);return;}
- $('resetPinValue').value='';$('resetPinMsg').textContent='تم. سلّم كلمة المرور الجديد لصاحبه مباشرة.';
- if(pendingResetRequestId){await sb.rpc('process_account_request',{p_id:pendingResetRequestId,p_status:'done'});pendingResetRequestId=null;await loadAccountRequests();renderAccountRequests();}
+ const target=resetTargetUser();
+ const body={action:'reset_pin',user_id:target?.id||'',pin:$('resetPinValue').value.trim()};
+ if(!target||!/^[A-Za-z0-9!@#$%^&*._+\-]{6,20}$/.test(body.pin)){$('resetPinMsg').textContent='اختر الحساب واكتب كلمة مرور من 6–20 حرفًا/رقمًا';return;}
+ if(!confirm(`تأكيد إعادة تعيين كلمة مرور: ${nameTitle(target)}؟`))return;
+ const btn=$('resetPinBtn');btn.disabled=true;$('resetPinMsg').textContent=`جاري تعديل كلمة مرور: ${nameTitle(target)}…`;
+ try{
+  const {data,error}=await sb.functions.invoke('create-user',{body});
+  if(error||data?.error||!data?.ok||data.user_id!==target.id){
+   $('resetPinMsg').textContent=`ما اتغيرتش كلمة مرور ${nameTitle(target)}: `+(error||data?.error?await functionError(error,data):'السيرفر ما أكدش تعديل الحساب المختار');
+   return;
+  }
+  $('resetPinValue').value='';
+  $('resetPinMsg').textContent=`تم تعديل كلمة مرور ${data.name||target.name}${data.job_title?' — '+data.job_title:''} فعليًا. سلّم كلمة المرور الجديدة لصاحبها مباشرة.`;
+  if(pendingResetRequestId){await sb.rpc('process_account_request',{p_id:pendingResetRequestId,p_status:'done'});pendingResetRequestId=null;await loadAccountRequests();renderAccountRequests();}
+ }finally{btn.disabled=false;syncResetTarget();}
 };
 // Restore existing session on reload
 (async()=>{if(!sb)return;const {data}=await sb.auth.getSession();if(!data.session)return;try{const p=await loadState();const u=DB.users.find(x=>x.id===p.id);if(u)loginAs(u);}catch(e){console.error(e);}})();
