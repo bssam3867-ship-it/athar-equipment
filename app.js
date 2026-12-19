@@ -838,3 +838,66 @@ setInterval(()=>{if(me)renderHome();},30000);
 applyLang();
 window.__eqTest={get DB(){return DB;},loginAs,displayTitle,nameTitle,JOB_TITLES,reportData,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,isDualLog,approvalSlot,canApproveLog,dualInfo,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,isAccountant,excelRows,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},statementData,statementExcelRows,statementRange,renderStatement,setStatement:(type,from,to,anchor,ownerId)=>{stmtType=type;if(from)stmtCustomFrom=from;if(to)stmtCustomTo=to;if(anchor)stmtAnchor=anchor;if(ownerId&&!isContractor())stmtOwnerId=ownerId;renderStatement();},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
 })();
+
+/* زر إظهار/إخفاء كلمة المرور (عين) لكل حقول كلمة المرور، بما فيها الديناميكية */
+(function(){
+'use strict';
+var EYE='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+var EYE_OFF='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.9 3.7M6.6 6.9C3.4 8.8 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+function labels(shown){
+ var en=(document.documentElement.lang||'ar').toLowerCase().indexOf('en')===0;
+ return en?(shown?'Hide password':'Show password'):(shown?'إخفاء كلمة المرور':'إظهار كلمة المرور');
+}
+function sync(btn,input){
+ var shown=input.type==='text';
+ btn.innerHTML=shown?EYE_OFF:EYE;
+ btn.setAttribute('aria-label',labels(shown));
+ btn.title=labels(shown);
+ btn.setAttribute('aria-pressed',shown?'true':'false');
+}
+function enhance(input){
+ if(!input||input.dataset.passwordToggle==='1')return;
+ input.dataset.passwordToggle='1';
+ if(!input.id)input.id='password-'+Math.random().toString(36).slice(2,9);
+ var wrap=document.createElement('span');
+ wrap.className='password-field';
+ input.parentNode.insertBefore(wrap,input);
+ wrap.appendChild(input);
+ var btn=document.createElement('button');
+ btn.type='button';
+ btn.className='password-toggle';
+ btn.setAttribute('aria-controls',input.id);
+ wrap.appendChild(btn);
+ sync(btn,input);
+ btn.addEventListener('click',function(ev){
+  ev.preventDefault();ev.stopPropagation();
+  var value=input.value,start=null,end=null;
+  try{start=input.selectionStart;end=input.selectionEnd;}catch(e){}
+  input.type=input.type==='password'?'text':'password';
+  input.value=value;
+  sync(btn,input);
+  input.focus({preventScroll:true});
+  try{if(start!==null)input.setSelectionRange(start,end);}catch(e){}
+ });
+}
+function scan(root){
+ if(!root)return;
+ if(root.nodeType===1&&root.matches&&root.matches('input[type="password"],input[data-password-field]'))enhance(root);
+ if(root.querySelectorAll)root.querySelectorAll('input[type="password"],input[data-password-field]').forEach(enhance);
+}
+function refreshLabels(){
+ document.querySelectorAll('.password-toggle').forEach(function(btn){
+  var input=document.getElementById(btn.getAttribute('aria-controls'));
+  if(input)sync(btn,input);
+ });
+}
+scan(document);
+new MutationObserver(function(mutations){
+ mutations.forEach(function(m){
+  if(m.type==='attributes'&&m.attributeName==='lang'){refreshLabels();return;}
+  m.addedNodes.forEach(scan);
+ });
+}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['lang']});
+window.__passwordToggle={scan:function(){scan(document);},refreshLabels:refreshLabels};
+})();
+

@@ -476,3 +476,13 @@ table.report th{background:#17304d}
 }
 
 .reset-target{margin:14px 0 8px;padding:12px;border:2px solid var(--amber,#f5a623);border-radius:12px;background:rgba(245,166,35,.12);font-size:1.05rem}
+
+/* زر العين لإظهار/إخفاء كلمة المرور */
+.password-field{position:relative;display:block;margin-top:6px}
+.password-field>input{margin-top:0!important;padding-inline-end:54px!important}
+.password-toggle{position:absolute;inset-inline-end:5px;top:50%;transform:translateY(-50%);width:44px;height:44px;min-height:44px;padding:0;display:flex;align-items:center;justify-content:center;background:transparent!important;color:#f5a623;border:0;border-radius:10px;box-shadow:none!important;cursor:pointer}
+.password-toggle:hover{background:rgba(127,127,127,.14)!important}
+.password-toggle:focus-visible{outline:3px solid #f5a623;outline-offset:1px}
+.password-toggle:active{transform:translateY(-50%) scale(.96)}
+@media print{.password-toggle{display:none!important}}
+

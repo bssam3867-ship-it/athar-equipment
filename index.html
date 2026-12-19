@@ -250,7 +250,7 @@
 <label><span>المسمى الوظيفي (للعرض بجانب الاسم)</span><select id="newUserJobTitle"></select></label>
 <div id="newUserJobTitleCustomWrap" class="hidden"><label><span>المسمى المخصص</span><input id="newUserJobTitleCustom" maxlength="100" placeholder="اكتب المسمى"></label></div>
 <label><span>رقم الهوية / الإقامة</span><input id="newUserNationalId" inputmode="numeric" maxlength="10"></label>
-<label><span>كلمة مرور مؤقتة (6–20 حرفًا/رقمًا)</span><input id="newUserPin" type="password" maxlength="20" autocomplete="current-password"></label>
+<label><span>كلمة مرور مؤقتة (6–20 حرفًا/رقمًا)</span><input id="newUserPin" type="password" maxlength="20" autocomplete="new-password"></label>
 <label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="accountant">محاسب — كشف الحساب افتراضيًا</option><option value="contractor">صاحب معدات / مقاول</option></select></label>
 <label><span>موقع العمل (للمراقب)</span><select id="newUserSite"></select></label>
 <label><span>صاحب المعدات (للمقاول)</span><select id="newUserOwner"></select></label>
@@ -262,7 +262,7 @@
 <hr><label><span>إضافة موقع عمل</span><input id="newSiteName" placeholder="اسم الموقع"></label>
 <button id="addSiteBtn" class="secondary" style="width:100%">إضافة الموقع</button><p class="msg" id="siteMsg"></p>
 <hr><h3 id="resetPinTarget" class="reset-target">إعادة تعيين كلمة مرور: اختر الحساب</h3><label><span>الحساب المراد تعديل كلمة مروره</span><select id="resetPinUser"></select></label>
-<label><span>كلمة المرور الجديدة المؤقتة</span><input id="resetPinValue" type="password" maxlength="20" autocomplete="current-password"></label>
+<label><span>كلمة المرور الجديدة المؤقتة</span><input id="resetPinValue" type="password" maxlength="20" autocomplete="new-password"></label>
 <button id="resetPinBtn" class="secondary" style="width:100%">إعادة التعيين</button><p class="msg" id="resetPinMsg"></p></div>
 <div class="card" id="permCard"><h2 data-i18n="permissions">صلاحيات يمنحها مدير النظام أو صاحب الشركة</h2>
  <p class="muted" data-i18n="permHint">كل الأقسام مخفية عن أي موظف افتراضيًا. المحاسب له كشف حساب أصحاب المعدات افتراضيًا فقط، ومدير النظام أو صاحب الشركة فقط يمنحان أو يسحبان أي صلاحية.</p>
