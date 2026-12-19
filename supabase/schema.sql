@@ -60,10 +60,24 @@ create table if not exists public.logs (
   is_late boolean not null default false,
   late_reason text not null default '',
   approval_status text not null default 'pending' check (approval_status in ('pending','approved','rejected')),
+  requires_dual_approval boolean not null default false,
+  monitor_approved_by uuid references public.profiles(id) on delete restrict,
+  monitor_approved_at timestamptz,
+  supervisor_approved_by uuid references public.profiles(id) on delete restrict,
+  supervisor_approved_at timestamptz,
   daily_rate numeric not null check (daily_rate > 0),
   created_at timestamptz not null default now(),
   check (not is_late or length(trim(late_reason)) > 0)
 );
+
+alter table public.logs add column if not exists requires_dual_approval boolean not null default false;
+alter table public.logs add column if not exists monitor_approved_by uuid references public.profiles(id) on delete restrict;
+alter table public.logs add column if not exists monitor_approved_at timestamptz;
+alter table public.logs add column if not exists supervisor_approved_by uuid references public.profiles(id) on delete restrict;
+alter table public.logs add column if not exists supervisor_approved_at timestamptz;
+-- أي يومية معلّقة سجلها صاحب معدة/مقاول قبل هذا التحديث تخضع للاعتماد المزدوج.
+update public.logs l set requires_dual_approval=true
+from public.profiles p where p.id=l.created_by and p.role='contractor' and l.approval_status='pending';
 
 create table if not exists public.vehicles (
   id text primary key,
@@ -171,7 +185,7 @@ language sql stable security definer set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and (role = 'owner' or (p = 'statement' and role in ('accountant','contractor')) or p = any(permissions))
+    where id = auth.uid() and (role = 'owner' or ((p = 'statement' and role in ('accountant','contractor')) or (p = 'logs' and role = 'contractor')) or p = any(permissions))
   )
 $$;
 
@@ -189,7 +203,7 @@ begin
   select * into me from public.profiles where id = auth.uid();
   if me.id is null then raise exception 'no profile'; end if;
   can_owners := me.role='owner' or 'owners'=any(me.permissions);
-  can_logs := me.role='owner' or 'logs'=any(me.permissions);
+  can_logs := me.role in ('owner','contractor') or 'logs'=any(me.permissions);
   can_report := me.role='owner' or 'report'=any(me.permissions);
   can_statement := me.role in ('owner','accountant','contractor') or 'statement'=any(me.permissions);
   can_approvals := me.role='owner' or 'approvals'=any(me.permissions);
@@ -207,7 +221,7 @@ begin
         'can_manage_permissions', case when me.can_manage_permissions or p.id=me.id then p.can_manage_permissions else false end,
         'site_id',p.site_id,'owner_id',p.owner_id) order by p.name)
       from public.profiles p
-      where me.role='owner' or p.id=me.id or ((can_logs or can_report or can_statement or can_approvals or can_drivers) and p.role in ('owner','supervisor','accountant'))), '[]'::jsonb),
+      where me.role='owner' or p.id=me.id or ((can_logs or can_report or can_statement or can_approvals or can_drivers) and p.role in ('owner','supervisor','accountant')) or (can_approvals and p.role='contractor')), '[]'::jsonb),
     'sites', case when can_equipment_data or can_drivers then coalesce((select jsonb_agg(to_jsonb(s) order by s.name) from public.sites s), '[]'::jsonb) else '[]'::jsonb end,
     'owners', coalesce((select jsonb_agg(to_jsonb(o) order by o.name) from public.owners o
       where can_equipment_data and (me.role <> 'contractor' or o.id = me.owner_id)), '[]'::jsonb),
@@ -220,7 +234,7 @@ begin
         'id',l.id,'equipment_id',l.equipment_id,'site_id',l.site_id,'work_date',l.work_date,
         'hours',l.hours,'idle_hours',l.idle_hours,'meter_start',l.meter_start,'meter_end',l.meter_end,
         'status',l.status,'notes',l.notes,'created_by',l.created_by,'is_late',l.is_late,
-        'late_reason',l.late_reason,'approval_status',l.approval_status,
+        'late_reason',l.late_reason,'approval_status',l.approval_status,'requires_dual_approval',l.requires_dual_approval,'monitor_approved_by',l.monitor_approved_by,'monitor_approved_at',l.monitor_approved_at,'supervisor_approved_by',l.supervisor_approved_by,'supervisor_approved_at',l.supervisor_approved_at,
         'daily_rate', case when can_money then l.daily_rate else 0 end,
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
@@ -375,31 +389,67 @@ begin
   for item in select * from jsonb_array_elements(coalesce(p_changes#>'{logs,upserts}','[]'::jsonb)) loop
     select * into existing from public.logs where id=item->>'id';
     if existing.id is null then
-      if me.role <> 'owner' and not (me.role='supervisor' and 'logs'=any(me.permissions)) then raise exception 'logs permission required'; end if;
+      if me.role not in ('owner','contractor') and not (me.role='supervisor' and 'logs'=any(me.permissions)) then raise exception 'logs permission required'; end if;
       if me.role='supervisor' and item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
-      if me.role='owner' and not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
+      if me.role in ('owner','contractor') and not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
+      if me.role='contractor' and not exists(select 1 from public.equipment e where e.id=item->>'equipment_id' and e.owner_id=me.owner_id) then raise exception 'contractor own equipment only'; end if;
       insert into public.logs(id,equipment_id,site_id,work_date,hours,idle_hours,meter_start,meter_end,
-        status,notes,created_by,is_late,late_reason,approval_status,daily_rate)
+        status,notes,created_by,is_late,late_reason,approval_status,requires_dual_approval,daily_rate)
       select item->>'id',e.id,case when me.role='supervisor' then me.site_id else item->>'site_id' end,(item->>'work_date')::date,(item->>'hours')::numeric,
         coalesce((item->>'idle_hours')::numeric,0),
         nullif(item->>'meter_start','')::numeric,nullif(item->>'meter_end','')::numeric,
         coalesce(item->>'status','work'),coalesce(item->>'notes',''),me.id,
         (item->>'work_date')::date < current_date,
         case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
-        'pending',e.daily_rate
+        'pending',me.role='contractor',e.daily_rate
       from public.equipment e where e.id=item->>'equipment_id';
       if not found then raise exception 'equipment not found'; end if;
       insert into public.audit(actor,actor_id,action)
       values(me.name,me.id,'تسجيل يومية معدة' || case when (item->>'work_date')::date<current_date then ' منسية — سبب التأخير: '||coalesce(item->>'late_reason','') else '' end);
     else
-      -- التعديل المسموح أونلاين: تغيير حالة الاعتماد فقط
-      if item->>'approval_status' is distinct from existing.approval_status then
-        if not (me.role='owner' or ('approvals'=any(me.permissions) and existing.created_by<>me.id)) then
-          raise exception 'forbidden approval';
+      -- التعديل المسموح أونلاين: الاعتماد فقط، والسيرفر هو صاحب القرار في الحالة النهائية
+      if item->>'approval_status' is distinct from existing.approval_status
+         or nullif(item->>'monitor_approved_by','')::uuid is distinct from existing.monitor_approved_by
+         or nullif(item->>'supervisor_approved_by','')::uuid is distinct from existing.supervisor_approved_by then
+        if existing.approval_status <> 'pending' then raise exception 'log already decided'; end if;
+        if existing.created_by = me.id then raise exception 'creator cannot approve own log'; end if;
+        if existing.requires_dual_approval then
+          -- يومية صاحب المعدة: اعتماد المراقب والمشرف معًا، كلٌّ في خانته، ولا بديل عنهما
+          if me.role <> 'supervisor' or not ('approvals'=any(me.permissions)) then
+            raise exception 'dual approval: monitor and supervisor only';
+          end if;
+          if trim(me.job_title) = 'مراقب' then
+            if existing.monitor_approved_by is not null then raise exception 'monitor already approved'; end if;
+            if item->>'approval_status' = 'rejected' then
+              update public.logs set approval_status='rejected' where id=existing.id;
+            else
+              update public.logs set monitor_approved_by=me.id, monitor_approved_at=now(),
+                approval_status=case when supervisor_approved_by is not null then 'approved' else 'pending' end
+              where id=existing.id;
+            end if;
+          elsif trim(me.job_title) = 'مشرف موقع' then
+            if existing.supervisor_approved_by is not null then raise exception 'supervisor already approved'; end if;
+            if item->>'approval_status' = 'rejected' then
+              update public.logs set approval_status='rejected' where id=existing.id;
+            else
+              update public.logs set supervisor_approved_by=me.id, supervisor_approved_at=now(),
+                approval_status=case when monitor_approved_by is not null then 'approved' else 'pending' end
+              where id=existing.id;
+            end if;
+          else
+            raise exception 'dual approval: monitor and supervisor only';
+          end if;
+          insert into public.audit(actor,actor_id,action)
+          values(me.name,me.id,'اعتماد مزدوج ('||trim(me.job_title)||') ليومية صاحب معدة: '||coalesce(item->>'approval_status','pending'));
+        else
+          if not (me.role='owner' or 'approvals'=any(me.permissions)) then
+            raise exception 'forbidden approval';
+          end if;
+          if item->>'approval_status' not in ('approved','rejected') then raise exception 'invalid approval status'; end if;
+          update public.logs set approval_status=item->>'approval_status' where id=existing.id;
+          insert into public.audit(actor,actor_id,action)
+          values(me.name,me.id,'اعتماد/رفض يومية معدة: '||(item->>'approval_status'));
         end if;
-        update public.logs set approval_status=item->>'approval_status' where id=existing.id;
-        insert into public.audit(actor,actor_id,action)
-        values(me.name,me.id,'اعتماد/رفض يومية معدة: '||(item->>'approval_status'));
       elsif me.role <> 'owner' then
         raise exception 'log edit forbidden';
       end if;
