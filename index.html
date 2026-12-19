@@ -166,6 +166,7 @@
    <label><span data-i18n="toDate">إلى تاريخ</span><input id="reportTo" type="date"></label>
   </div>
   <div class="row"><button class="secondary" id="prevWeek" aria-label="previous">‹</button><button class="secondary" id="thisWeek" data-i18n="currentPeriod">الفترة الحالية</button><button class="secondary" id="nextWeek" aria-label="next">›</button></div>
+  <label><span>المشروع / الموقع</span><select id="reportProject"><option value="">كل المشاريع</option></select></label>
   <p class="muted" id="periodLine"></p>
   <p class="muted" data-i18n="reportHint">الطباعة وPDF وExcel للتقرير النهائي فقط: كل صاحب حسابه لوحده، الرئيسي والمنفصل، والإجمالي العام في الآخر. المعتمد فقط يدخل التقرير.</p></div>
   <div class="print-area" id="reportArea"></div>
@@ -189,6 +190,7 @@
   <div class="no-print"><h2 data-i18n="statement">كشف حساب</h2>
   <p class="muted" data-i18n="statementHint">كشف حساب صاحب معدة واحد: اليوميات المعتمدة فقط في الفترة المختارة، بالسعر والمبلغ وإجمالي الفترة. يقدر يعمله المحاسب أو صاحب الشركة/مدير النظام، وصاحب المعدة/المقاول يرى كشف حسابه هو فقط، ولا تظهر الأسعار لغير المخول.</p>
   <div id="stmtOwnerWrap"><label><span data-i18n="statementOwner">صاحب المعدة</span><select id="stmtOwner"></select></label></div>
+  <label><span>المشروع / الموقع</span><select id="stmtProject"><option value="">كل المشاريع</option></select></label>
   <label><span data-i18n="statementPeriod">فترة كشف الحساب (الافتراضي أسبوعي)</span></label>
   <div class="caps" id="stmtPeriodCaps">
    <button type="button" class="secondary" data-speriod="day" data-i18n="periodDay">اليوم</button>

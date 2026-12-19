@@ -208,6 +208,7 @@ alter table public.logs add column if not exists billing_unit text not null defa
 alter table public.logs add column if not exists unit_rate numeric;
 alter table public.logs add column if not exists overtime_rate numeric;
 alter table public.logs add column if not exists ownership_type text not null default 'rented';
+-- لا أعمدة ديزل: ردود البحص/التراب فقط. أي أعمدة ديزل تاريخية في قاعدة قائمة تفضل من غير حذف ولا استخدام.
 update public.logs set regular_hours=coalesce(regular_hours,hours), downtime_hours=coalesce(downtime_hours,idle_hours), unit_rate=coalesce(unit_rate,daily_rate), overtime_rate=coalesce(overtime_rate,unit_rate,daily_rate);
 alter table public.company_profile add column if not exists gravel_trip_price numeric not null default 120;
 alter table public.company_profile add column if not exists soil_trip_price numeric not null default 90;
@@ -489,6 +490,9 @@ begin
     if existing.id is null then
       if me.role not in ('owner','contractor') and not (me.role='supervisor' and 'logs'=any(me.permissions)) then raise exception 'logs permission required'; end if;
       if me.role='supervisor' and not (item->>'site_id'=me.site_id or item->>'site_id'=any(me.site_ids)) then raise exception 'supervisor site only'; end if;
+      if me.role='supervisor' and (item->>'work_date')::date < current_date - 2
+         and not ('late_logs'=any(me.permissions) or trim(coalesce(me.job_title,'')) in ('مدير مشروع','مدير النظام','صاحب الشركة')) then
+        raise exception 'forgotten log over 48 hours needs special permission'; end if;
       if me.role in ('owner','contractor') and not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
       if me.role='contractor' and not exists(select 1 from public.equipment e where e.id=item->>'equipment_id' and e.owner_id=me.owner_id) then raise exception 'contractor own equipment only'; end if;
       if nullif(item->>'meter_start','')::numeric is not null and nullif(item->>'meter_end','')::numeric is not null
@@ -613,6 +617,9 @@ begin
         if (item->'pending_edit'->>'work_date')::date < current_date and length(trim(coalesce(item->'pending_edit'->>'late_reason',''))) = 0 then
           raise exception 'late reason required';
         end if;
+        if me.role='supervisor' and (item->'pending_edit'->>'work_date')::date < current_date - 2
+           and not ('late_logs'=any(me.permissions) or trim(coalesce(me.job_title,'')) in ('مدير مشروع','مدير النظام','صاحب الشركة')) then
+          raise exception 'forgotten log over 48 hours needs special permission'; end if;
         update public.logs set pending_edit=
           (case when me.role='supervisor'
                 then (item->'pending_edit') || jsonb_build_object(
@@ -650,6 +657,9 @@ begin
         if (item->>'work_date')::date < current_date and length(trim(coalesce(item->>'late_reason',''))) = 0 then
           raise exception 'late reason required';
         end if;
+        if me.role='supervisor' and (item->>'work_date')::date < current_date - 2
+           and not ('late_logs'=any(me.permissions) or trim(coalesce(me.job_title,'')) in ('مدير مشروع','مدير النظام','صاحب الشركة')) then
+          raise exception 'forgotten log over 48 hours needs special permission'; end if;
         declare creator public.profiles; eq_name text; old_eq_name text;
         begin
           select * into creator from public.profiles where id=existing.created_by;
