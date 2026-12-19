@@ -119,6 +119,7 @@ function applyLang(){
  document.querySelectorAll('[data-i18n-ph]').forEach(e=>e.placeholder=t(e.dataset.i18nPh));
  $('langBtn').textContent=lang==='ar'?'English':'العربية';
  localStorage.setItem('eq_lang',lang);
+ const reqTitle=$('reqJobTitle');if(reqTitle){const cur=resolveJobTitle('reqJobTitle','reqJobTitleCustom');reqTitle.innerHTML=jobTitleOptions(cur,REGISTRATION_JOB_TITLES);$('reqJobTitleCustom').value=cur&&!REGISTRATION_JOB_TITLES.includes(cur)?cur:'';syncJobTitleCustom('reqJobTitle','reqJobTitleCustomWrap');}
  applyLogo();
  if(me)renderAll();
 }
@@ -152,14 +153,15 @@ function displayTitle(u){
  return roleName(u.role);
 }
 const JOB_TITLES=['مراقب','مهندس موقع','مشرف موقع','محاسب','مدير النظام','صاحب الشركة','صاحب معدة/مقاول'];
+const REGISTRATION_JOB_TITLES=['مراقب','مهندس موقع','مشرف موقع','محاسب','صاحب معدة/مقاول'];
 const JOB_TITLES_EN={'مراقب':'Monitor','مهندس موقع':'Site engineer','مشرف موقع':'Site supervisor','محاسب':'Accountant','مدير النظام':'System administrator','صاحب الشركة':'Company owner','صاحب معدة/مقاول':'Equipment owner / contractor'};
 function titleLabel(title){return lang==='en'?(JOB_TITLES_EN[title]||title):title;}
 function nameTitle(u){if(!u)return '—';const title=String(u.job_title||'').trim()?titleLabel(String(u.job_title).trim()):displayTitle(u);return u.name+' — '+title;}
-function jobTitleOptions(current){
+function jobTitleOptions(current,titles=JOB_TITLES){
  const cur=String(current||'').trim();
  const opts=[`<option value="">${lang==='en'?'By account type':'حسب نوع الحساب'}</option>`]
-  .concat(JOB_TITLES.map(x=>`<option value="${esc(x)}" ${x===cur?'selected':''}>${esc(titleLabel(x))}</option>`))
-  .concat([`<option value="__custom" ${cur&&!JOB_TITLES.includes(cur)?'selected':''}>${lang==='en'?'Custom title…':'مسمى مخصص…'}</option>`]);
+  .concat(titles.map(x=>`<option value="${esc(x)}" ${x===cur?'selected':''}>${esc(titleLabel(x))}</option>`))
+  .concat([`<option value="__custom" ${cur&&!titles.includes(cur)?'selected':''}>${lang==='en'?'Custom title…':'مسمى مخصص…'}</option>`]);
  return opts.join('');
 }
 function resolveJobTitle(selId,customId){const v=$(selId).value;return v==='__custom'?$(customId).value.trim():v;}
@@ -482,7 +484,7 @@ function renderAccountRequests(){
  card.classList.toggle('hidden',!isOwner());if(!isOwner())return;
  $('accountRequestsList').innerHTML=accountRequests.map(r=>`<div>
   <strong>${r.kind==='create'?t('createRequest'):t('resetRequest')}</strong> <span class="chip chip-pending">${t('pending')}</span><br>
-  ${esc(r.full_name||'—')} · ${esc(r.national_id)}${r.requested_role?' · '+roleName(r.requested_role):''}
+  ${esc(r.full_name||'—')} · ${esc(r.national_id)}${r.requested_role?' · '+roleName(r.requested_role):''}${r.job_title?' · '+(lang==='en'?'Title: ':'المسمى: ')+esc(titleLabel(r.job_title)):''}
   ${r.phone?`<br>${esc(r.phone)}`:''}${r.note?`<br><span class="muted">${esc(r.note)}</span>`:''}
   <br><span class="muted">${new Date(r.created_at).toLocaleString(lang==='ar'?'ar-SA':'en-GB')}</span>
   <div class="row" style="margin-top:6px">
@@ -495,7 +497,7 @@ function renderAccountRequests(){
  document.querySelectorAll('[data-req-approve]').forEach(b=>b.onclick=()=>{
   const r=find(b.dataset.reqApprove);if(!r)return;
   pendingCreateRequestId=r.id;
-  $('newUserName').value=r.full_name||'';$('newUserNationalId').value=r.national_id;$('newUserRole').value=r.requested_role||'supervisor';$('newUserPin').value='';
+  $('newUserName').value=r.full_name||'';$('newUserNationalId').value=r.national_id;$('newUserRole').value=r.requested_role||'supervisor';$('newUserJobTitle').innerHTML=jobTitleOptions(r.job_title||'');$('newUserJobTitleCustom').value=r.job_title&&!JOB_TITLES.includes(r.job_title)?r.job_title:'';syncJobTitleCustom('newUserJobTitle','newUserJobTitleCustomWrap');$('newUserPin').value='';
   $('adminCard').scrollIntoView({behavior:'smooth'});$('newUserPin').focus();
   $('createUserMsg').textContent='طلب معتمد للتجهيز: '+(r.requested_role==='contractor'?'اختر صاحب المعدات وحط':r.requested_role==='accountant'?'المحاسب له كشف الحساب افتراضيًا، حط':'اختر موقع العمل وحط')+' كلمة مرور مؤقتة ثم اضغط إنشاء الحساب.';
  });
@@ -574,15 +576,17 @@ async function submitAccountRequest(kind){
   p_full_name:$(isCreate?'reqName':'resetReqName').value.trim(),
   p_national_id:cleanId($(isCreate?'reqNationalId':'resetReqNationalId').value),
   p_requested_role:isCreate?$('reqRole').value:null,
+  p_job_title:isCreate?resolveJobTitle('reqJobTitle','reqJobTitleCustom'):'',
   p_phone:$(isCreate?'reqPhone':'resetReqPhone').value.trim(),
   p_note:$(isCreate?'reqNote':'resetReqNote').value.trim()
  };
- if(!sb||!/^[12]\d{9}$/.test(body.p_national_id)||(isCreate&&!body.p_full_name)){msg.textContent=t('fillRequired');return;}
+ if(!sb||!/^[12]\d{9}$/.test(body.p_national_id)||(isCreate&&(!body.p_full_name||($('reqJobTitle').value==='__custom'&&!body.p_job_title)))){msg.textContent=t('fillRequired');return;}
  msg.textContent='…';
  const {error}=await sb.rpc('submit_account_request',body);
  if(error){msg.textContent=t('requestFailed');return;}
  msg.textContent=t('requestSent');
 }
+$('reqJobTitle').onchange=()=>syncJobTitleCustom('reqJobTitle','reqJobTitleCustomWrap');
 $('submitCreateRequestBtn').onclick=()=>submitAccountRequest('create');
 $('submitResetRequestBtn').onclick=()=>submitAccountRequest('reset');
 $('logout').onclick=async()=>{if(sb)await sb.auth.signOut();logout();};

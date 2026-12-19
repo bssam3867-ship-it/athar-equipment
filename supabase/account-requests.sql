@@ -10,6 +10,7 @@ create table if not exists public.account_requests (
   full_name text not null default '' check (length(full_name) <= 120),
   national_id text not null check (national_id ~ '^[12][0-9]{9}$'),
   requested_role text check (requested_role in ('supervisor','accountant','contractor')),
+  job_title text not null default '' check (length(job_title) <= 100),
   phone text not null default '' check (length(phone) <= 30),
   note text not null default '' check (length(note) <= 500),
   target_user_id uuid references public.profiles(id) on delete set null,
@@ -35,7 +36,8 @@ create or replace function public.submit_account_request(
   p_national_id text,
   p_requested_role text default null,
   p_phone text default '',
-  p_note text default ''
+  p_note text default '',
+  p_job_title text default ''
 )
 returns boolean
 language plpgsql security definer set search_path = public
@@ -45,6 +47,7 @@ declare
   v_name text := left(trim(coalesce(p_full_name,'')), 120);
   v_phone text := left(trim(coalesce(p_phone,'')), 30);
   v_note text := left(trim(coalesce(p_note,'')), 500);
+  v_job_title text := left(trim(coalesce(p_job_title,'')), 100);
   v_target uuid;
 begin
   if p_kind not in ('create','reset') then raise exception 'invalid kind'; end if;
@@ -57,9 +60,11 @@ begin
     if p_requested_role not in ('supervisor','accountant','contractor') then raise exception 'invalid role'; end if;
     -- إن كان الحساب موجودًا أصلًا لا ننشئ طلبًا، والرد العام واحد حتى لا نكشف وجود الحساب.
     if v_target is not null then return true; end if;
-    insert into public.account_requests(kind, full_name, national_id, requested_role, phone, note)
-    values ('create', v_name, v_id, p_requested_role, v_phone, v_note)
-    on conflict (national_id, kind) where status = 'pending' do nothing;
+    insert into public.account_requests(kind, full_name, national_id, requested_role, job_title, phone, note)
+    values ('create', v_name, v_id, p_requested_role, v_job_title, v_phone, v_note)
+    on conflict (national_id, kind) where status = 'pending'
+    do update set full_name = excluded.full_name, requested_role = excluded.requested_role,
+                  job_title = excluded.job_title, phone = excluded.phone, note = excluded.note;
   else
     -- إعادة التعيين: طلب فقط، ولا تتغير كلمة المرور من هنا أبدًا.
     -- إن لم يوجد حساب لا ننشئ طلبًا، والرد العام واحد حتى لا نكشف وجود الحساب.
@@ -82,7 +87,7 @@ begin
   return coalesce((
     select jsonb_agg(jsonb_build_object(
       'id', r.id, 'kind', r.kind, 'full_name', r.full_name,
-      'national_id', r.national_id, 'requested_role', r.requested_role,
+      'national_id', r.national_id, 'requested_role', r.requested_role, 'job_title', r.job_title,
       'phone', r.phone, 'note', r.note, 'target_user_id', r.target_user_id,
       'status', r.status, 'created_at', r.created_at
     ) order by r.created_at desc)
@@ -113,9 +118,9 @@ begin
     || coalesce(nullif(req.full_name,''), req.national_id) || ' — ' || p_status);
 end $$;
 
-revoke all on function public.submit_account_request(text,text,text,text,text,text) from public;
+revoke all on function public.submit_account_request(text,text,text,text,text,text,text) from public;
 revoke all on function public.list_account_requests() from public, anon;
 revoke all on function public.process_account_request(uuid,text) from public, anon;
-grant execute on function public.submit_account_request(text,text,text,text,text,text) to anon, authenticated;
+grant execute on function public.submit_account_request(text,text,text,text,text,text,text) to anon, authenticated;
 grant execute on function public.list_account_requests() to authenticated;
 grant execute on function public.process_account_request(uuid,text) to authenticated;
