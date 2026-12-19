@@ -1,0 +1,577 @@
+// تطبيق المعدات المنفصل — نسخة أونلاين (Cloudflare Pages + Supabase).
+(function(){
+'use strict';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const addDays=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x;};
+const satOf=d=>addDays(d,-((d.getDay()+1)%7));
+const today=new Date(), sat=satOf(today), wd=n=>iso(addDays(sat,Math.min(n,6)));
+let seq=2000; const nid=p=>p+'-'+(++seq);
+const PRESETS={'بوكلين':750,'رافعة JCB':650,'شيول':640,'رصاصة صغيرة':360,'بوبكات':360,'كمبروسر مياه':600,'سطحة ونش':650,'قلاب سكس':600,'جريدر':900,'كرين 25 طن':450};
+const SECTIONS=['owners','logs','report','drivers','approvals'];
+let DB={users:[],sites:[],owners:[],equipment:[],logs:[],vehicles:[],drivers:[],driverLogs:[],violations:[],audit:[]};
+let companyLogo='',companyLogoDims=null;
+function applyLogo(){
+ const has=!!companyLogo;
+ const set=(id,show,src)=>{const e=$(id);if(!e)return;e.classList.toggle('hidden',!show);if(src)e.src=companyLogo;};
+ set('headerLogo',has,true);set('loginLogoImg',has,true);set('loginLogoFallback',!has,false);
+ set('logoPreview',has,true);set('logoEmpty',!has,false);set('removeLogoBtn',has,false);
+}
+
+// ===== Online layer (Supabase) =====
+const cfg=window.APP_CONFIG||{};
+const sb=(window.supabase&&cfg.SUPABASE_URL&&!cfg.SUPABASE_URL.includes('YOUR-'))?window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY):null;
+let snapshot=null, snapshotLogo='', saveTimer=null, saving=false;
+const COLLECTIONS=[['sites','sites'],['owners','owners'],['equipment','equipment'],['logs','logs'],['vehicles','vehicles'],['drivers','drivers'],['driverLogs','driver_logs'],['violations','violations']];
+function clone(x){return JSON.parse(JSON.stringify(x));}
+async function loadState(){
+ const {data,error}=await sb.rpc('get_state');
+ if(error)throw error;
+ DB={users:data.users||[],sites:data.sites||[],owners:data.owners||[],equipment:data.equipment||[],logs:data.logs||[],vehicles:data.vehicles||[],drivers:data.drivers||[],driverLogs:data.driver_logs||[],violations:data.violations||[],audit:data.audit||[]};
+ companyLogo=data.logo||'';companyLogoDims=data.logo_dims||null;
+ snapshot=clone(DB);snapshotLogo=companyLogo;
+ return data.me;
+}
+function diffChanges(){
+ const changes={};
+ for(const [key,table] of COLLECTIONS){
+  const before=new Map((snapshot?.[key]||[]).map(x=>[x.id,JSON.stringify(x)]));
+  const after=new Map((DB[key]||[]).map(x=>[x.id,x]));
+  const upserts=[...after.values()].filter(x=>before.get(x.id)!==JSON.stringify(x));
+  const deletes=[...before.keys()].filter(id=>!after.has(id));
+  if(upserts.length||deletes.length)changes[table]={upserts,deletes};
+ }
+ // permissions only for users
+ const perm=[];
+ for(const u of DB.users){const b=(snapshot?.users||[]).find(x=>x.id===u.id);if(b&&JSON.stringify(b.permissions||[])!==JSON.stringify(u.permissions||[]))perm.push({id:u.id,permissions:u.permissions||[]});}
+ if(perm.length)changes.permissions=perm;
+ return changes;
+}
+function save(){
+ if(!sb||!me)return;
+ clearTimeout(saveTimer);
+ saveTimer=setTimeout(async()=>{
+  if(saving){save();return;}
+  const changes=diffChanges();const logoChanged=companyLogo!==snapshotLogo;
+  if(!Object.keys(changes).length&&!logoChanged)return;
+  saving=true;
+  try{
+   if(Object.keys(changes).length){const {error}=await sb.rpc('apply_changes',{p_changes:changes});if(error)throw error;}
+   if(logoChanged){const {error}=await sb.rpc('set_logo',{p_logo:companyLogo||null,p_dims:companyLogoDims});if(error)throw error;}
+   const keepTab=currentTab;const myId=me.id;await loadState();me=DB.users.find(u=>u.id===myId)||me;currentTab=keepTab;renderAll();
+  }catch(e){
+   console.error(e);alert('ما اتحفظش التعديل أونلاين: '+(e.message||e)+'\nهيتم تحديث البيانات من الخادم.');
+   try{const myId=me.id;await loadState();me=DB.users.find(u=>u.id===myId)||me;renderAll();}catch(_){ }
+  }finally{saving=false;}
+ },350);
+}
+
+let me=null, weekStart=satOf(new Date()), contractorWeekStart=satOf(new Date()), reportType='week', reportAnchor=new Date(), customFrom=iso(satOf(new Date())), customTo=iso(addDays(satOf(new Date()),6)), lang=localStorage.getItem('eq_lang')||'ar';
+const I={
+ar:{company:'شركة أثر التميز للمقاولات',logout:'خروج',loginSub:'نظام المعدات — ادخل برقم الهوية والرقم السري',demoNote:'نسخة تجريبية منفصلة للمعدات فقط ببيانات وهمية واضحة، تعمل من غير إنترنت. التسجيلات للتجربة ولا تتحفظ على نظام الشركة.',demoLoginLabel:'الدخول التجريبي (صاحب الشركة):',quickLogin:'دخول تجريبي سريع',nationalId:'رقم الهوية / الإقامة',pin:'الرقم السري',login:'تسجيل الدخول',loginHint:'حسابات تجريبية بنفس الرقم السري 123456: مراقب 1000000002، مراقب آخر 1000000005، وكل صاحب معدات/مقاول حساب خاص: أبو أسد 1000000011، أحمد منصور 1000000012، كرين أبو بدر 1000000013، أبو سعيد 1000000014، الشركة 1000000015، فارس الإنجاز 1000000016. المقاول يشوف معداته وحسابه فقط، والأقسام مخفية افتراضيًا ولا تظهر إلا بصلاحية صاحب الشركة.',home:'الرئيسية',equipmentCount:'المعدات',pendingLogs:'يوميات بانتظار الاعتماد',idleWeek:'ساعات خمول الأسبوع',weekTotal:'إجمالي الأسبوع المعتمد',addLog:'تسجيل يومية معدة',weeklyReport:'التقرير النهائي',reportPeriod:'فترة التقرير (الافتراضي أسبوعي)',periodDay:'اليوم',periodWeek:'الأسبوع',periodMonth:'الشهر',periodCustom:'فترة مخصصة',fromDate:'من تاريخ',toDate:'إلى تاريخ',currentPeriod:'الفترة الحالية',ownerPeriodTotal:'إجمالي صاحب المعدة في الفترة المختارة (المعتمد)',exceptions:'استثناءات تحتاج مراجعة',owners:'أصحاب المعدات',addOwner:'إضافة صاحب معدة',addEquipment:'إضافة معدة',ownersEquipment:'أصحاب المعدات ومعداتهم',searchEq:'ابحث عن معدة أو صاحب…',ownerName:'اسم الصاحب',accountType:'نوع الحساب',mainAccount:'رئيسي',separateAccount:'منفصل',add:'إضافة',owner:'الصاحب',equipmentName:'اسم المعدة',dailyRate:'سعر اليوم (ر.س)',logs:'يوميات المعدات',logHint:'تسجيل المعدة من مراقب الموقع فقط، ويسجل معدات موقعه فقط. المقاول يشوف حسابه فقط ولا يسجل. اليوم = 8 ساعات، والساعات الجزئية كسور يوم. اليومية الجديدة بانتظار الاعتماد ولا تدخل التقرير قبل اعتمادها.',equipment:'المعدة',site:'موقع العمل',date:'التاريخ',workHours:'ساعات التشغيل',idleHours:'ساعات الخمول',meterStart:'عداد البداية',meterEnd:'عداد النهاية',status:'الحالة',stWork:'عمل',stIdle:'خمول',stBreakdown:'عطل',stMaintenance:'صيانة',stRain:'مطر / توقف',notes:'ملاحظات',saveLog:'حفظ اليومية',thisWeek:'هذا الأسبوع',reportHint:'الطباعة وPDF وExcel للتقرير النهائي فقط: كل صاحب حسابه لوحده، الرئيسي والمنفصل، والإجمالي العام في الآخر. المعتمد فقط يدخل التقرير.',print:'طباعة',copySummary:'نسخ الملخص',approvals:'اعتماد اليوميات',audit:'سجل التدقيق',myAccount:'حسابي',permissions:'صلاحيات يمنحها صاحب الشركة',permHint:'كل الأقسام مخفية عن أي موظف افتراضيًا، عن المشرفين والمراقبين. صاحب الشركة وحده يمنح الصلاحية، فيظهر القسم الممنوح فقط. حساب المقاول يرى معداته وحسابه فقط دائمًا.',account:'الحساب',savePermissions:'حفظ الصلاحيات',backup:'نسخة احتياطية وتصدير',resetDemo:'تصفير التجربة',sar:'ر.س',hours:'ساعة',days:'يوم',amount:'المبلغ',rate:'سعر اليوم',total:'الإجمالي',grand:'الإجمالي العام',mainSection:'القسم الرئيسي',separateSection:'حسابات منفصلة',ownerTotal:'إجمالي صاحب المعدة',ownerWeekTotal:'إجمالي صاحب المعدة هذا الأسبوع (المعتمد)',sectionTotal:'إجمالي القسم',prepared:'إعداد',approvedBy:'اعتماد',week:'الأسبوع',approved:'معتمدة',pending:'بانتظار الاعتماد',rejected:'مرفوضة',approve:'اعتماد',reject:'رفض',delete:'حذف',noData:'لا توجد بيانات',saved:'تم الحفظ',fillRequired:'املأ الحقول المطلوبة',badLogin:'بيانات الدخول غير صحيحة',roleOwner:'صاحب الشركة',roleSupervisor:'مراقب/مشرف موقع',roleAccountant:'محاسب',roleHr:'موارد بشرية',roleContractor:'مقاول / صاحب معدات',myEquipment:'معداتي وحسابي فقط',allEquipment:'كل المعدات والحسابات',permOwners:'أصحاب المعدات',permLogs:'اليوميات',permReport:'التقرير',permApprovals:'الاعتمادات والتدقيق',halfDay:'نص يوم',fullDay:'يوم كامل',meter:'العداد',by:'بواسطة',registeredBy:'سجلها المراقب',copied:'تم نسخ الملخص',confirmDelete:'حذف هذا التسجيل؟',confirmReset:'تصفير بيانات التجربة؟',siteOnly:'مراقب الموقع يسجل في موقعه فقط ولا يرى الأسعار أو التقرير إلا بصلاحية صاحب الشركة.',repeatCount:'عدد مرات التسجيل',contractorHint:'حسابك خاص بك: ترى معداتك ويومياتها وحسابك فقط، ولا ترى أي مقاول آخر.',myWeekLogs:'يوميات معداتي هذا الأسبوع',myWeekLogsHint:'يوميات معداتك أنت فقط في حسابك الخاص، ولا تظهر يوميات أي مقاول آخر.',myWeekTotal:'إجمالي يومياتي المعتمدة هذا الأسبوع',noWeekLogs:'لا توجد يوميات لمعداتك في هذا الأسبوع',lateLog:'يومية منسية',lateReason:'سبب التأخير',lateLogHint:'يومية منسية بتاريخ سابق: اكتب سبب التأخير، وستبقى بانتظار الاعتماد ولا تدخل التقرير قبل اعتمادها.',lateReasonRequired:'اكتب سبب تأخير اليومية المنسية',futureDate:'لا يمكن تسجيل يومية بتاريخ مستقبلي',savedPendingApproval:'تم الحفظ بانتظار الاعتماد من صاحب الشركة أو مشرف/مراقب له صلاحية الاعتمادات، ولن تدخل التقرير قبل اعتمادها',awaitingOwnerApproval:'بانتظار موافقة صاحب الشركة أو مشرف/مراقب له صلاحية الاعتمادات (غير المسجّل)',ownerApprovalOnly:'اعتماد اليومية المنسية من صاحب الشركة أو مشرف/مراقب له صلاحية الاعتمادات، ولا يعتمد المسجّل يوميته بنفسه',drivers:'سواقين الشركة',permDrivers:'سواقين ومعدات الشركة',driversTitle:'سواقين ومعدات الشركة',driversHint:'كل سواق مرتبط بسيارته أو معدته، وشغله يتسجل بعدد الردود أو الساعات من مراقب الموقع، والمخالفة بخطأ السواق تتخصم من راتبه.',driver:'السواق',addDriver:'إضافة سواق',driverName:'اسم السواق',salary:'الراتب الأساسي (ر.س)',vehicle:'السيارة / المعدة',addVehicle:'إضافة سيارة / معدة شركة',vehicleName:'اسم السيارة / المعدة',plate:'رقم اللوحة / الكود',vehicleType:'النوع',typeVehicle:'سيارة',typeEquipment:'معدة',logDriverWork:'تسجيل شغل سواق',drvLogHint:'التسجيل من مراقب الموقع في موقعه فقط، بعدد الردود أو الساعات حسب نوع الشغل. التسجيل الجديد بانتظار الاعتماد ولا يدخل التقرير قبل اعتماده.',trips:'عدد الردود',saveDriverWork:'حفظ الشغل',driverLogs:'شغل السواقين',violations:'مخالفات السواقين',violationsHint:'المخالفة بخطأ السواق تتخصم من راتبه وتظهر في التقرير، واللي مش بخطأه تتحملها الشركة ولا تتخصم منه.',addViolation:'تسجيل مخالفة',violationType:'نوع المخالفة',violationAmount:'قيمة المخالفة (ر.س)',driverFaultLabel:'المسؤولية',driverFault:'بخطأ السواق — تتخصم عليه',notDriverFault:'مش بخطأه — تتحملها الشركة',deducted:'مخالفات مخصومة',companyBears:'تتحملها الشركة',netSalary:'الصافي بعد الخصم',driversReport:'تقرير سواقين الشركة النهائي',driversReportHint:'الطباعة وPDF وExcel للتقرير النهائي فقط على ورقة A4: ردود وساعات كل سواق، والمخالفات المخصومة، والراتب والصافي. الشغل المعتمد فقط يدخل التقرير.',totalTrips:'إجمالي الردود',totalHours:'إجمالي الساعات',remainingCarried:'متبقي يُرحَّل للشهر التالي',vSpeed:'سرعة',vSignal:'قطع إشارة',vParking:'وقوف خاطئ',vBelt:'حزام',vPhone:'جوال',vOverload:'حمولة زائدة',vOther:'أخرى',tripsOrHours:'سجل عدد الردود أو الساعات',companyLogo:'شعار الشركة',logoHint:'ارفع شعار الشركة مرة واحدة، وسيظهر في البرنامج ويُطبع في التقرير النهائي A4 وPDF وExcel. صاحب الشركة فقط يرفعه أو يزيله.',uploadLogo:'رفع / تغيير الشعار',removeLogo:'إزالة الشعار',logoSaved:'تم حفظ الشعار',logoRemoved:'تمت إزالة الشعار',logoBad:'اختر صورة صالحة للشعار'},
+en:{company:'Athar Al Tamayoz Contracting',logout:'Logout',loginSub:'Equipment system — sign in with national ID and PIN',demoNote:'Separate equipment-only trial with clearly dummy data, works offline. Entries are for trial and are not saved to the company system.',demoLoginLabel:'Demo login (company owner):',quickLogin:'Quick demo login',nationalId:'National ID / Iqama',pin:'PIN',login:'Sign in',loginHint:'Demo accounts, PIN 123456: supervisor 1000000002, another supervisor 1000000005, and a private account per equipment owner/contractor: Abu Asad 1000000011, Ahmed Mansour 1000000012, Crane Abu Badr 1000000013, Abu Saeed 1000000014, Company 1000000015, Fares Al Injaz 1000000016. A contractor sees only his equipment and account; sections are hidden by default unless the company owner grants permission.',home:'Home',equipmentCount:'Equipment',pendingLogs:'Logs awaiting approval',idleWeek:'Idle hours this week',weekTotal:'Approved week total',addLog:'Log equipment day',weeklyReport:'Final report',reportPeriod:'Report period (weekly by default)',periodDay:'Day',periodWeek:'Week',periodMonth:'Month',periodCustom:'Custom period',fromDate:'From date',toDate:'To date',currentPeriod:'Current period',ownerPeriodTotal:'Equipment owner total for selected period (approved)',exceptions:'Exceptions needing review',owners:'Equipment owners',addOwner:'Add equipment owner',addEquipment:'Add equipment',ownersEquipment:'Owners and their equipment',searchEq:'Search equipment or owner…',ownerName:'Owner name',accountType:'Account type',mainAccount:'Main',separateAccount:'Separate',add:'Add',owner:'Owner',equipmentName:'Equipment name',dailyRate:'Daily rate (SAR)',logs:'Equipment daily logs',logHint:'Only the site supervisor registers equipment, at his site only. The contractor only views his account and cannot register. One day = 8 hours; partial hours are day fractions. New logs await approval and do not enter the report before approval.',equipment:'Equipment',site:'Work site',date:'Date',workHours:'Working hours',idleHours:'Idle hours',meterStart:'Meter start',meterEnd:'Meter end',status:'Status',stWork:'Work',stIdle:'Idle',stBreakdown:'Breakdown',stMaintenance:'Maintenance',stRain:'Rain / stoppage',notes:'Notes',saveLog:'Save daily log',thisWeek:'This week',reportHint:'Print, PDF and Excel are for the final report only: each owner separate, main and separate accounts, grand total last. Approved logs only.',print:'Print',copySummary:'Copy summary',approvals:'Log approvals',audit:'Audit log',myAccount:'My account',permissions:'Permissions granted by company owner',permHint:'All sections are hidden from every employee by default, including supervisors/monitors. Only the company owner grants permission; only the granted section appears. A contractor account always sees only his equipment and account.',account:'Account',savePermissions:'Save permissions',backup:'Backup and export',resetDemo:'Reset trial',sar:'SAR',hours:'hours',days:'days',amount:'Amount',rate:'Daily rate',total:'Total',grand:'Grand total',mainSection:'Main section',separateSection:'Separate accounts',ownerTotal:'Equipment owner total',ownerWeekTotal:'Equipment owner total this week (approved)',sectionTotal:'Section total',prepared:'Prepared by',approvedBy:'Approved by',week:'Week',approved:'Approved',pending:'Awaiting approval',rejected:'Rejected',approve:'Approve',reject:'Reject',delete:'Delete',noData:'No data',saved:'Saved',fillRequired:'Fill required fields',badLogin:'Incorrect sign-in details',roleOwner:'Company owner',roleSupervisor:'Site supervisor',roleAccountant:'Accountant',roleHr:'HR',roleContractor:'Contractor / equipment owner',myEquipment:'My equipment and account only',allEquipment:'All equipment and accounts',permOwners:'Equipment owners',permLogs:'Daily logs',permReport:'Report',permApprovals:'Approvals and audit',halfDay:'Half day',fullDay:'Full day',meter:'Meter',by:'by',registeredBy:'Registered by supervisor',copied:'Summary copied',confirmDelete:'Delete this record?',confirmReset:'Reset trial data?',siteOnly:'The site supervisor logs only at his site and does not see rates or the report unless the company owner grants permission.',repeatCount:'Number of registrations',contractorHint:'Your private account: you see only your equipment, its logs and your account, and no other contractor.',myWeekLogs:'My equipment logs this week',myWeekLogsHint:'Only your own equipment logs in your private account; no other contractor logs are shown.',myWeekTotal:'My approved logs total this week',noWeekLogs:'No logs for your equipment this week',lateLog:'Forgotten log',lateReason:'Reason for delay',lateLogHint:'Forgotten log with a past date: enter the reason for delay. It stays awaiting approval and will not enter the report before approval.',lateReasonRequired:'Enter the reason for the forgotten log delay',futureDate:'A log cannot be recorded with a future date',savedPendingApproval:'Saved awaiting approval by the company owner or a supervisor/monitor with approvals permission; it will not enter the report before approval',awaitingOwnerApproval:'Awaiting approval by the company owner or an authorized supervisor/monitor (not the recorder)',ownerApprovalOnly:'Forgotten logs are approved by the company owner or an authorized supervisor/monitor; the recorder cannot approve his own log',drivers:'Company drivers',permDrivers:'Company drivers & equipment',driversTitle:'Company drivers and equipment',driversHint:'Each driver is linked to his vehicle or equipment; his work is logged by trips or hours by the site supervisor, and a driver-fault violation is deducted from his salary.',driver:'Driver',addDriver:'Add driver',driverName:'Driver name',salary:'Basic salary (SAR)',vehicle:'Vehicle / equipment',addVehicle:'Add company vehicle / equipment',vehicleName:'Vehicle / equipment name',plate:'Plate / code',vehicleType:'Type',typeVehicle:'Vehicle',typeEquipment:'Equipment',logDriverWork:'Log driver work',drvLogHint:'Only the site supervisor logs, at his site only, by trips or hours depending on the work. New logs await approval and do not enter the report before approval.',trips:'Number of trips',saveDriverWork:'Save work',driverLogs:'Driver work',violations:'Driver violations',violationsHint:'A driver-fault violation is deducted from his salary and shown in the report; one not his fault is borne by the company and not deducted.',addViolation:'Record violation',violationType:'Violation type',violationAmount:'Violation amount (SAR)',driverFaultLabel:'Responsibility',driverFault:'Driver fault — deducted from him',notDriverFault:'Not his fault — company bears it',deducted:'Violations deducted',companyBears:'Borne by company',netSalary:'Net after deduction',driversReport:'Company drivers final report',driversReportHint:'Print, PDF and Excel are for the final report only on A4: each driver trips and hours, deducted violations, salary and net. Approved work only.',totalTrips:'Total trips',totalHours:'Total hours',remainingCarried:'Remaining carried to next month',vSpeed:'Speeding',vSignal:'Red light',vParking:'Wrong parking',vBelt:'Seat belt',vPhone:'Phone',vOverload:'Overload',vOther:'Other',tripsOrHours:'Enter trips or hours',companyLogo:'Company logo',logoHint:'Upload the company logo once; it appears in the app and prints in the final A4 report, PDF and Excel. Only the company owner can upload or remove it.',uploadLogo:'Upload / change logo',removeLogo:'Remove logo',logoSaved:'Logo saved',logoRemoved:'Logo removed',logoBad:'Choose a valid logo image'}};
+const t=k=>(I[lang]&&I[lang][k])||I.ar[k]||k;
+const money=n=>Number(n||0).toLocaleString('en-US',{maximumFractionDigits:2});
+const ownerById=id=>DB.owners.find(o=>o.id===id), eqById=id=>DB.equipment.find(e=>e.id===id), siteById=id=>DB.sites.find(s=>s.id===id), userById=id=>DB.users.find(u=>u.id===id);
+function audit(action){DB.audit.unshift({id:nid('aud'),actor:me?me.name:'—',action,created_at:new Date().toISOString()});}
+function isOwner(){return me&&me.role==='owner';}
+function isContractor(){return me&&me.role==='contractor';}
+function hasPerm(s){if(!me)return false;if(isOwner())return true;if(isContractor())return ['owners','logs','report'].includes(s);if(me.role==='supervisor'&&(s==='logs'||s==='drivers'))return true;return (me.permissions||[]).includes(s);}
+function visibleOwners(){if(isContractor())return DB.owners.filter(o=>o.id===me.owner_id);return DB.owners;}
+function visibleEquipment(){const ids=visibleOwners().map(o=>o.id);return DB.equipment.filter(e=>ids.includes(e.owner_id));}
+function visibleLogs(){const ids=visibleEquipment().map(e=>e.id);let logs=DB.logs.filter(l=>ids.includes(l.equipment_id));if(me.role==='supervisor')logs=logs.filter(l=>l.site_id===me.site_id);return logs;}
+function canSeeMoney(){return isOwner()||isContractor()||hasPerm('report')||hasPerm('owners')||(me&&(me.permissions||[]).includes('drivers'));}
+function weekRange(){return {from:iso(weekStart),to:iso(addDays(weekStart,6))};}
+function periodRange(){
+ if(reportType==='day'){const d=iso(reportAnchor);return {from:d,to:d};}
+ if(reportType==='month'){const f=new Date(reportAnchor.getFullYear(),reportAnchor.getMonth(),1);const l=new Date(reportAnchor.getFullYear(),reportAnchor.getMonth()+1,0);return {from:iso(f),to:iso(l)};}
+ if(reportType==='custom'){let a=customFrom||iso(new Date()),b=customTo||a;if(a>b)[a,b]=[b,a];return {from:a,to:b};}
+ const s=satOf(reportAnchor);return {from:iso(s),to:iso(addDays(s,6))};
+}
+function periodLabel(){const r=periodRange();const name=t(reportType==='day'?'periodDay':reportType==='month'?'periodMonth':reportType==='custom'?'periodCustom':'periodWeek');return name+' — '+r.from+(r.from===r.to?'':' ← '+r.to);}
+function logsInRange(r){return visibleLogs().filter(l=>l.work_date>=r.from&&l.work_date<=r.to);}
+function weekLogs(){return logsInRange(weekRange());}
+function reportData(range){
+ const logs=logsInRange(range||periodRange()).filter(l=>l.approval_status==='approved');
+ const groups=visibleOwners().map(o=>{
+   const eqs=DB.equipment.filter(e=>e.owner_id===o.id).map(e=>{
+     const ls=logs.filter(l=>l.equipment_id===e.id);
+     const hours=ls.reduce((s,l)=>s+Number(l.hours||0),0), idle=ls.reduce((s,l)=>s+Number(l.idle_hours||0),0);
+     const amount=ls.reduce((s,l)=>s+(Number(l.hours||0)/8)*Number(l.daily_rate??e.daily_rate),0);
+     return {eq:e,hours,idle,days:hours/8,amount,logs:ls.length,sites:[...new Set(ls.map(l=>siteById(l.site_id)?.name||'—'))],registrars:[...new Set(ls.map(l=>userById(l.created_by)?.name||'—'))].join('، ')};
+   }).filter(x=>x.logs>0);
+   return {owner:o,eqs,total:eqs.reduce((s,x)=>s+x.amount,0),hours:eqs.reduce((s,x)=>s+x.hours,0),idle:eqs.reduce((s,x)=>s+x.idle,0),sites:[...new Set(eqs.flatMap(x=>x.sites))]};
+ }).filter(g=>g.eqs.length);
+ const main=groups.filter(g=>!g.owner.separate), sep=groups.filter(g=>g.owner.separate);
+ const sum=a=>a.reduce((s,g)=>s+g.total,0);
+ return {groups,main,sep,mainTotal:sum(main),sepTotal:sum(sep),grand:sum(groups)};
+}
+function applyLang(){
+ document.documentElement.lang=lang;document.documentElement.dir=lang==='ar'?'rtl':'ltr';
+ document.querySelectorAll('[data-i18n]').forEach(e=>e.textContent=t(e.dataset.i18n));
+ document.querySelectorAll('[data-i18n-ph]').forEach(e=>e.placeholder=t(e.dataset.i18nPh));
+ $('langBtn').textContent=lang==='ar'?'English':'العربية';
+ localStorage.setItem('eq_lang',lang);
+ applyLogo();
+ if(me)renderAll();
+}
+function tabsDef(){return [
+ {id:'home',icon:'⌂',label:t('home'),show:true},
+ {id:'owners',icon:'⚙',label:t('owners'),show:hasPerm('owners')},
+ {id:'logs',icon:'▤',label:t('logs'),show:hasPerm('logs')},
+ {id:'report',icon:'▦',label:t('weeklyReport'),show:hasPerm('report')},
+ {id:'drivers',icon:'🚚',label:t('drivers'),show:hasPerm('drivers')},
+ {id:'approvals',icon:'✓',label:t('approvals'),show:hasPerm('approvals'),badge:DB.logs.filter(l=>l.approval_status==='pending').length+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length},
+ {id:'account',icon:'◉',label:t('myAccount'),show:true}
+];}
+let currentTab='home';
+function showTab(id){
+ const def=tabsDef().find(x=>x.id===id); if(!def||!def.show)id='home'; currentTab=id;
+ document.querySelectorAll('.tabpage').forEach(p=>p.classList.toggle('hidden',p.id!=='tab-'+id));
+ document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));
+ window.scrollTo(0,0);
+}
+function renderTabs(){
+ $('tabs').innerHTML=tabsDef().filter(x=>x.show).map(x=>`<button data-tab="${x.id}"><span class="ic">${x.icon}</span>${esc(x.label)}${x.badge?`<span class="dot">${x.badge}</span>`:''}</button>`).join('');
+ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+}
+function roleName(r){return t('role'+r.charAt(0).toUpperCase()+r.slice(1));}
+function statusName(s){return t('st'+s.charAt(0).toUpperCase()+s.slice(1));}
+function chip(s){return `<span class="chip chip-${s}">${t(s)}</span>`;}
+function repeatBadge(n){return n>1?` <span class="chip" title="${t('repeatCount')}">×${n}</span>`:'';}
+function logCountFor(eqId){return visibleLogs().filter(l=>l.equipment_id===eqId).length;}
+
+
+function canApproveLate(l){return !!me&&(isOwner()||(me.role==='supervisor'&&(me.permissions||[]).includes('approvals')&&l.created_by!==me.id));}
+function lateInfo(l){return l&&l.is_late?` <span class="chip">${t('lateLog')}</span><br><span class="muted">${t('lateReason')}: ${esc(l.late_reason||'—')}</span>`:'';}
+function syncLateReason(){const d=$('logDate')?.value;const wrap=$('lateReasonWrap');if(wrap)wrap.classList.toggle('hidden',!(d&&d<iso(new Date())));}
+function contractorWeekRange(){return {from:iso(contractorWeekStart),to:iso(addDays(contractorWeekStart,6))};}
+function renderContractorWeek(){
+ const card=$('contractorWeekCard'); if(!card)return;
+ const show=isContractor(); card.classList.toggle('hidden',!show); if(!show)return;
+ // Isolation is enforced here as well as in visibleLogs(): only equipment owned by this contractor.
+ const myEqIds=new Set(DB.equipment.filter(e=>e.owner_id===me.owner_id).map(e=>e.id));
+ const r=contractorWeekRange();
+ const logs=DB.logs.filter(l=>myEqIds.has(l.equipment_id)&&l.work_date>=r.from&&l.work_date<=r.to)
+   .sort((a,b)=>a.work_date.localeCompare(b.work_date)||String(eqById(a.equipment_id)?.name||'').localeCompare(String(eqById(b.equipment_id)?.name||'')));
+ const approved=logs.filter(l=>l.approval_status==='approved');
+ const total=approved.reduce((sum,l)=>sum+(Number(l.hours||0)/8)*Number(l.daily_rate??eqById(l.equipment_id)?.daily_rate??0),0);
+ const hours=approved.reduce((sum,l)=>sum+Number(l.hours||0),0);
+ const sites=[...new Set(logs.map(l=>siteById(l.site_id)?.name||'—'))];
+ $('contractorWeekLine').textContent=`${t('week')}: ${r.from} ← ${r.to}`;
+ $('contractorWeekLogs').innerHTML=logs.map(l=>{const e=eqById(l.equipment_id);const amount=(Number(l.hours||0)/8)*Number(l.daily_rate??e?.daily_rate??0);return `<div><strong>${esc(e?.name||'')}</strong> ${chip(l.approval_status)}<br>${l.work_date} · ${t('site')}: ${esc(siteById(l.site_id)?.name||'—')}<br>${money(l.hours)} ${t('hours')} (${money(Number(l.hours||0)/8)} ${t('days')}) · ${t('idleHours')}: ${money(l.idle_hours||0)} · ${statusName(l.status)} · ${money(amount)} ${t('sar')}<br><span class="muted">${t('registeredBy')}: ${esc(userById(l.created_by)?.name||'—')}</span>${lateInfo(l)}</div>`;}).join('')||`<div class="empty-state">${t('noWeekLogs')}</div>`;
+ $('contractorWeekTotal').textContent=money(total)+' '+t('sar');
+ $('contractorWeekMeta').textContent=`${money(hours)} ${t('hours')} · ${money(hours/8)} ${t('days')}${sites.length?` · ${t('site')}: ${sites.join('، ')}`:''}`;
+}
+function renderHome(){
+ const now=new Date();
+ $('clock').textContent=now.toLocaleTimeString(lang==='ar'?'ar-SA':'en-US',{hour:'2-digit',minute:'2-digit'});
+ $('todayLine').textContent=now.toLocaleDateString(lang==='ar'?'ar-SA':'en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+ $('headerUser').textContent=me?`${me.name} — ${roleName(me.role)}`:'';
+ $('stEquipment').textContent=visibleEquipment().length;
+ $('stPending').textContent=visibleLogs().filter(l=>l.approval_status==='pending').length+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length;
+ $('stIdle').textContent=weekLogs().reduce((s,l)=>s+Number(l.idle_hours||0),0);
+ $('stTotalWrap').style.visibility=canSeeMoney()?'visible':'hidden';
+ $('stTotal').textContent=canSeeMoney()?money(reportData(weekRange()).grand)+' '+t('sar'):'—';
+ const pend=visibleLogs().filter(l=>l.approval_status==='pending').length+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length;
+ const idle=weekLogs().filter(l=>Number(l.idle_hours||0)>=2).length;
+ const brk=weekLogs().filter(l=>['breakdown','maintenance'].includes(l.status)).length;
+ $('exceptions').innerHTML=
+  `<div class="exception-row ${pend?'':'zero'}" data-goto="approvals"><span>${t('pendingLogs')}</span><span class="count">${pend}</span></div>
+   <div class="exception-row ${idle?'':'zero'}" data-goto="logs"><span>${t('idleWeek')} ≥ 2</span><span class="count">${idle}</span></div>
+   <div class="exception-row ${brk?'':'zero'}" data-goto="logs"><span>${t('stBreakdown')} / ${t('stMaintenance')}</span><span class="count">${brk}</span></div>
+   ${isContractor()?`<div>${t('contractorHint')}</div>`:''}${me.role==='supervisor'?`<div>${t('siteOnly')}</div>`:''}`;
+ bindGoto();
+ renderContractorWeek();
+}
+function bindGoto(){document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>showTab(b.dataset.goto));}
+function renderOwners(){
+ const q=($('eqSearch').value||'').trim();
+ const totals={};reportData().groups.forEach(g=>totals[g.owner.id]=g);
+ $('ownersList').innerHTML=visibleOwners().map(o=>{
+   const eqs=DB.equipment.filter(e=>e.owner_id===o.id).filter(e=>!q||e.name.includes(q)||o.name.includes(q));
+   if(q&&!eqs.length)return '';
+   const acct=DB.users.find(u=>u.role==='contractor'&&u.owner_id===o.id);
+   return `<div><strong>${esc(o.name)}</strong> <span class="chip">${o.separate?t('separateAccount'):t('mainAccount')}</span>
+   ${isOwner()&&acct?`<div class="muted">${t('account')}: ${esc(acct.national_id)}</div>`:''}
+   ${eqs.map(e=>{const dup=DB.equipment.filter(x=>x.owner_id===o.id&&x.name===e.name).length;const cnt=logCountFor(e.id);const sites=[...new Set(logsInRange(periodRange()).filter(l=>l.equipment_id===e.id).map(l=>siteById(l.site_id)?.name||'—'))];return `<div>⚙ ${esc(e.name)}${repeatBadge(Math.max(dup,cnt))}${canSeeMoney()?` — ${money(e.daily_rate)} ${t('sar')} / ${t('days')}`:''}${sites.length?`<br><span class="muted">${t('site')}: ${esc(sites.join('، '))}</span>`:''}</div>`;}).join('')||`<div class="muted">${t('noData')}</div>`}
+   ${canSeeMoney()?`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(o.name)}</span><strong>${money(totals[o.id]?.total||0)} ${t('sar')}</strong><small>${money(totals[o.id]?.hours||0)} ${t('hours')} · ${money((totals[o.id]?.hours||0)/8)} ${t('days')}${totals[o.id]?.sites?.length?` · ${t('site')}: ${esc(totals[o.id].sites.join('، '))}`:''}</small></div>`:''}</div>`;
+ }).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ $('newEqOwner').innerHTML=visibleOwners().map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('');
+ $('eqPresets').innerHTML=Object.keys(PRESETS).map(n=>`<option value="${esc(n)}">`).join('');
+ $('addOwnerCard').style.display=isOwner()?'':'none';
+ $('addEqCard').style.display=isOwner()?'':'none';
+}
+function renderLogs(){
+ $('logFormCard').style.display=(me.role==='supervisor')?'':'none';
+ $('logEquipment').innerHTML=visibleEquipment().map(e=>`<option value="${e.id}">${esc(e.name)} — ${esc(ownerById(e.owner_id)?.name||'')}</option>`).join('');
+ const sites=me.role==='supervisor'?DB.sites.filter(s=>s.id===me.site_id):DB.sites;
+ $('logSite').innerHTML=sites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+ if(!$('logDate').value)$('logDate').value=iso(new Date());syncLateReason();
+ $('hourCaps').innerHTML=[2,4,6,8,10,12].map(h=>`<button type="button" data-h="${h}">${h===4?t('halfDay'):h===8?t('fullDay'):h+' '+t('hours')}</button>`).join('');
+ document.querySelectorAll('#hourCaps button').forEach(b=>b.onclick=()=>{$('logHours').value=b.dataset.h;document.querySelectorAll('#hourCaps button').forEach(x=>x.classList.toggle('picked',x===b));});
+ let logs=[...visibleLogs()];
+ // Contractor account record is weekly: only his own equipment logs for the selected week.
+ if(isContractor()){const r=contractorWeekRange();const myEqIds=new Set(DB.equipment.filter(e=>e.owner_id===me.owner_id).map(e=>e.id));logs=logs.filter(l=>myEqIds.has(l.equipment_id)&&l.work_date>=r.from&&l.work_date<=r.to);}
+ logs.sort((a,b)=>b.work_date.localeCompare(a.work_date));
+ $('logsList').innerHTML=logs.map(l=>{const e=eqById(l.equipment_id);return `<div><strong>${esc(e?.name||'')}</strong>${e?repeatBadge(logCountFor(e.id)):''} — ${esc(ownerById(e?.owner_id)?.name||'')} ${chip(l.approval_status)}<br>
+ ${l.work_date} · ${t('site')}: ${esc(siteById(l.site_id)?.name||'—')} · ${l.hours} ${t('hours')} (${money(l.hours/8)} ${t('days')}) · ${t('idleHours')}: ${l.idle_hours||0}<br>
+ ${t('meter')}: ${l.meter_start??'—'} ← ${l.meter_end??'—'} · ${statusName(l.status)}${canSeeMoney()?` · ${money((l.hours/8)*(l.daily_rate??e?.daily_rate??0))} ${t('sar')}`:''}
+ <br><span class="muted">${t('registeredBy')}: ${esc(userById(l.created_by)?.name||'—')}</span>${lateInfo(l)}${l.notes?`<br><span class="muted">${esc(l.notes)}</span>`:''}
+ ${isOwner()?`<div class="row" style="margin-top:6px"><button class="danger" data-del-log="${l.id}">${t('delete')}</button></div>`:''}</div>`;}).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ document.querySelectorAll('[data-del-log]').forEach(b=>b.onclick=()=>{if(confirm(t('confirmDelete'))){DB.logs=DB.logs.filter(x=>x.id!==b.dataset.delLog);audit('حذف يومية معدة');save();renderAll();}});
+}
+function reportHTML(){
+ const d=reportData(), r=periodRange(), a=r.from, b=r.to;
+ const head=`<tr><th>${t('equipment')}</th><th>${t('site')}</th><th>${t('workHours')}</th><th>${t('days')}</th><th>${t('idleHours')}</th><th>${t('rate')}</th><th>${t('amount')} (${t('sar')})</th></tr>`;
+ const group=g=>`<tr class="owner"><td colspan="7">${esc(g.owner.name)}</td></tr>`+
+  g.eqs.map(x=>`<tr><td>${esc(x.eq.name)}${repeatBadge(x.logs)}</td><td>${esc(x.sites.join('، '))}</td><td>${money(x.hours)}</td><td>${money(x.days)}</td><td>${money(x.idle)}</td><td>${money(x.eq.daily_rate)}</td><td>${money(x.amount)}</td></tr>`).join('')+
+  `<tr class="subtotal"><td>${t('ownerTotal')} ${esc(g.owner.name)}</td><td>${esc(g.sites.join('، '))}</td><td>${money(g.hours)}</td><td>${money(g.hours/8)}</td><td>${money(g.idle)}</td><td></td><td>${money(g.total)}</td></tr>`;
+ const section=(title,groups,total)=>groups.length?`<div class="section-head">${title}</div><div class="table-wrap"><table class="report">${head}${groups.map(group).join('')}
+ <tr class="section-total"><td>${t('sectionTotal')}</td><td colspan="5"></td><td>${money(total)}</td></tr></table></div>`:'';
+ return `<div class="report-title">${companyLogo?`<img class="report-logo" src="${companyLogo}" alt="">`:''}<b>${t('company')}</b><span>${t('weeklyReport')} — ${esc(periodLabel())}</span></div>
+ ${d.groups.length?`<div class="owners-totals">${d.groups.map(g=>`<div class="owner-total-box"><span>${t('ownerTotal')} — ${esc(g.owner.name)}</span><strong>${money(g.total)} ${t('sar')}</strong><small>${t('site')}: ${esc(g.sites.join('، '))}</small></div>`).join('')}</div>`:''}
+ ${section(t('mainSection'),d.main,d.mainTotal)}${section(t('separateSection'),d.sep,d.sepTotal)}
+ ${d.groups.length?'':`<div class="empty-state">${t('noData')}</div>`}
+ <div class="grand-total"><small>${t('grand')}</small>${money(d.grand)} ${t('sar')}</div>
+ <div class="signatures"><div>${t('prepared')}<span></span></div><div>${t('approvedBy')}<span></span></div></div>`;
+}
+function renderReport(){
+ document.querySelectorAll('#periodCaps button').forEach(b=>b.classList.toggle('picked',b.dataset.period===reportType));
+ $('customRange').classList.toggle('hidden',reportType!=='custom');
+ if(document.activeElement!==$('reportFrom'))$('reportFrom').value=customFrom;
+ if(document.activeElement!==$('reportTo'))$('reportTo').value=customTo;
+ $('periodLine').textContent=periodLabel();
+ $('reportArea').innerHTML=reportHTML();
+}
+
+function granted(s){return isOwner()||(me&&(me.permissions||[]).includes(s));}
+const vehicleById=id=>(DB.vehicles||[]).find(v=>v.id===id), driverById=id=>(DB.drivers||[]).find(d=>d.id===id);
+let drvReportType='week', drvAnchor=new Date(), drvCustomFrom=iso(satOf(new Date())), drvCustomTo=iso(addDays(satOf(new Date()),6));
+function drvPeriodRange(){
+ if(drvReportType==='day'){const d=iso(drvAnchor);return {from:d,to:d};}
+ if(drvReportType==='month'){const f=new Date(drvAnchor.getFullYear(),drvAnchor.getMonth(),1);const l=new Date(drvAnchor.getFullYear(),drvAnchor.getMonth()+1,0);return {from:iso(f),to:iso(l)};}
+ if(drvReportType==='custom'){let a=drvCustomFrom||iso(new Date()),b=drvCustomTo||a;if(a>b)[a,b]=[b,a];return {from:a,to:b};}
+ const s=satOf(drvAnchor);return {from:iso(s),to:iso(addDays(s,6))};
+}
+function drvPeriodLabel(){const r=drvPeriodRange();const name=t(drvReportType==='day'?'periodDay':drvReportType==='month'?'periodMonth':drvReportType==='custom'?'periodCustom':'periodWeek');return name+' — '+r.from+(r.from===r.to?'':' ← '+r.to);}
+function visibleDriverLogs(){let logs=[...(DB.driverLogs||[])];if(me&&me.role==='supervisor')logs=logs.filter(l=>l.site_id===me.site_id);return logs;}
+function driverReportData(range){
+ const r=range||drvPeriodRange();
+ const logs=(DB.driverLogs||[]).filter(l=>l.approval_status==='approved'&&l.work_date>=r.from&&l.work_date<=r.to);
+ const vios=(DB.violations||[]).filter(v=>v.work_date>=r.from&&v.work_date<=r.to);
+ const rows=(DB.drivers||[]).map(d=>{
+  const ls=logs.filter(l=>l.driver_id===d.id), vs=vios.filter(v=>v.driver_id===d.id);
+  const trips=ls.reduce((s,l)=>s+Number(l.trips||0),0), hours=ls.reduce((s,l)=>s+Number(l.hours||0),0);
+  const deducted=vs.filter(v=>v.driver_fault).reduce((s,v)=>s+Number(v.amount||0),0);
+  const bears=vs.filter(v=>!v.driver_fault).reduce((s,v)=>s+Number(v.amount||0),0);
+  const salary=Number(d.salary||0);
+  return {driver:d,vehicle:vehicleById(d.vehicle_id),trips,hours,days:hours/8,deducted,bears,salary,
+   net:Math.max(0,salary-deducted),carried:Math.max(0,deducted-salary),
+   sites:[...new Set(ls.map(l=>siteById(l.site_id)?.name||'—'))],logs:ls.length};
+ });
+ const sum=k=>rows.reduce((s,x)=>s+x[k],0);
+ return {rows,trips:sum('trips'),hours:sum('hours'),deducted:sum('deducted'),bears:sum('bears'),salary:sum('salary'),net:sum('net')};
+}
+function violationTypeName(v){return t('v'+v.charAt(0).toUpperCase()+v.slice(1));}
+function renderDrivers(){
+ const canManage=granted('drivers'), isSup=me.role==='supervisor';
+ const data=driverReportData();
+ $('driversList').innerHTML=(DB.drivers||[]).map(d=>{
+  const v=vehicleById(d.vehicle_id), row=data.rows.find(x=>x.driver.id===d.id);
+  return `<div><strong>🚚 ${esc(d.name)}</strong><br>${t('vehicle')}: ${esc(v?.name||'—')}${v?.plate?` (${esc(v.plate)})`:''} · ${v?t(v.type==='vehicle'?'typeVehicle':'typeEquipment'):''}
+  ${canManage&&row?`<br>${t('trips')}: ${money(row.trips)} · ${t('workHours')}: ${money(row.hours)} · ${t('deducted')}: ${money(row.deducted)} ${t('sar')}<br>${t('salary')}: ${money(row.salary)} ${t('sar')} · <strong>${t('netSalary')}: ${money(row.net)} ${t('sar')}</strong>${row.carried?`<br><span class="muted">${t('remainingCarried')}: ${money(row.carried)} ${t('sar')}</span>`:''}`:''}
+  ${isOwner()?`<div class="row" style="margin-top:6px"><button class="danger" data-del-driver="${d.id}">${t('delete')}</button></div>`:''}</div>`;
+ }).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ document.querySelectorAll('[data-del-driver]').forEach(b=>b.onclick=()=>{if(confirm(t('confirmDelete'))){DB.drivers=DB.drivers.filter(x=>x.id!==b.dataset.delDriver);audit('حذف سواق شركة');save();renderAll();}});
+ $('addVehicleCard').style.display=isOwner()?'':'none';
+ $('addDriverCard').style.display=isOwner()?'':'none';
+ $('newDriverVehicle').innerHTML=(DB.vehicles||[]).map(v=>`<option value="${v.id}">${esc(v.name)}${v.plate?' ('+esc(v.plate)+')':''}</option>`).join('');
+ $('drvLogCard').style.display=isSup?'':'none';
+ $('drvLogDriver').innerHTML=(DB.drivers||[]).map(d=>`<option value="${d.id}">${esc(d.name)} — ${esc(vehicleById(d.vehicle_id)?.name||'')}</option>`).join('');
+ const sites=isSup?DB.sites.filter(s=>s.id===me.site_id):DB.sites;
+ $('drvLogSite').innerHTML=sites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+ if(!$('drvLogDate').value)$('drvLogDate').value=iso(new Date());
+ $('tripCaps').innerHTML=[1,2,3,4,5,6,8,10].map(n=>`<button type="button" data-trips="${n}">${n} ${t('trips')}</button>`).join('');
+ document.querySelectorAll('#tripCaps button').forEach(b=>b.onclick=()=>{$('drvLogTrips').value=b.dataset.trips;$('drvLogHours').value='';document.querySelectorAll('#tripCaps button').forEach(x=>x.classList.toggle('picked',x===b));});
+ const logs=[...visibleDriverLogs()].sort((a,b)=>b.work_date.localeCompare(a.work_date));
+ $('drvLogsList').innerHTML=logs.map(l=>{const d=driverById(l.driver_id);return `<div><strong>${esc(d?.name||'')}</strong> — ${esc(vehicleById(l.vehicle_id)?.name||'')} ${chip(l.approval_status)}<br>
+ ${l.work_date} · ${t('site')}: ${esc(siteById(l.site_id)?.name||'—')} · ${Number(l.trips||0)?money(l.trips)+' '+t('trips'):money(l.hours)+' '+t('hours')}
+ <br><span class="muted">${t('registeredBy')}: ${esc(userById(l.created_by)?.name||'—')}</span>${l.notes?`<br><span class="muted">${esc(l.notes)}</span>`:''}
+ ${isOwner()?`<div class="row" style="margin-top:6px"><button class="danger" data-del-drvlog="${l.id}">${t('delete')}</button></div>`:''}</div>`;}).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ document.querySelectorAll('[data-del-drvlog]').forEach(b=>b.onclick=()=>{if(confirm(t('confirmDelete'))){DB.driverLogs=DB.driverLogs.filter(x=>x.id!==b.dataset.delDrvlog);audit('حذف شغل سواق');save();renderAll();}});
+ $('violationsCard').style.display=canManage?'':'none';
+ $('vioDriver').innerHTML=(DB.drivers||[]).map(d=>`<option value="${d.id}">${esc(d.name)} — ${esc(vehicleById(d.vehicle_id)?.name||'')}</option>`).join('');
+ if(!$('vioDate').value)$('vioDate').value=iso(new Date());
+ const vios=[...(DB.violations||[])].sort((a,b)=>b.work_date.localeCompare(a.work_date));
+ $('violationsList').innerHTML=vios.map(v=>{const d=driverById(v.driver_id);return `<div><strong>${esc(d?.name||'')}</strong> — ${esc(vehicleById(v.vehicle_id)?.name||'')}<br>
+ ${v.work_date} · ${violationTypeName(v.type)} · ${money(v.amount)} ${t('sar')} · <span class="chip ${v.driver_fault?'chip-rejected':'chip-approved'}">${v.driver_fault?t('deducted'):t('companyBears')}</span>
+ ${v.notes?`<br><span class="muted">${esc(v.notes)}</span>`:''}
+ ${isOwner()?`<div class="row" style="margin-top:6px"><button class="danger" data-del-vio="${v.id}">${t('delete')}</button></div>`:''}</div>`;}).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ document.querySelectorAll('[data-del-vio]').forEach(b=>b.onclick=()=>{if(confirm(t('confirmDelete'))){DB.violations=DB.violations.filter(x=>x.id!==b.dataset.delVio);audit('حذف مخالفة سواق');save();renderAll();}});
+ $('drvReportCard').style.display=canManage?'':'none';
+ document.querySelectorAll('#drvPeriodCaps button').forEach(b=>b.classList.toggle('picked',b.dataset.dperiod===drvReportType));
+ $('drvCustomRange').classList.toggle('hidden',drvReportType!=='custom');
+ if(document.activeElement!==$('drvReportFrom'))$('drvReportFrom').value=drvCustomFrom;
+ if(document.activeElement!==$('drvReportTo'))$('drvReportTo').value=drvCustomTo;
+ $('drvPeriodLine').textContent=drvPeriodLabel();
+ $('drvReportArea').innerHTML=driversReportHTML();
+}
+function driversReportHTML(){
+ const d=driverReportData();
+ const head=`<tr><th>${t('driver')}</th><th>${t('vehicle')}</th><th>${t('site')}</th><th>${t('trips')}</th><th>${t('workHours')}</th><th>${t('days')}</th><th>${t('deducted')} (${t('sar')})</th><th>${t('salary')} (${t('sar')})</th><th>${t('netSalary')} (${t('sar')})</th></tr>`;
+ const body=d.rows.map(x=>`<tr><td>${esc(x.driver.name)}</td><td>${esc(x.vehicle?.name||'—')}${x.vehicle?.plate?`<br><small>${esc(x.vehicle.plate)}</small>`:''}</td><td>${esc(x.sites.join('، ')||'—')}</td><td>${money(x.trips)}</td><td>${money(x.hours)}</td><td>${money(x.days)}</td><td>${money(x.deducted)}</td><td>${money(x.salary)}</td><td>${money(x.net)}</td></tr>`).join('');
+ return `<div class="report-title">${companyLogo?`<img class="report-logo" src="${companyLogo}" alt="">`:''}<b>${t('company')}</b><span>${t('driversReport')} — ${esc(drvPeriodLabel())}</span></div>
+ <div class="table-wrap"><table class="report">${head}${body}
+ <tr class="section-total"><td>${t('grand')}</td><td></td><td></td><td>${money(d.trips)}</td><td>${money(d.hours)}</td><td>${money(d.hours/8)}</td><td>${money(d.deducted)}</td><td>${money(d.salary)}</td><td>${money(d.net)}</td></tr></table></div>
+ ${d.bears?`<p class="muted">${t('companyBears')}: ${money(d.bears)} ${t('sar')}</p>`:''}
+ <div class="grand-total"><small>${t('netSalary')} — ${t('grand')}</small>${money(d.net)} ${t('sar')}</div>
+ <div class="signatures"><div>${t('prepared')}<span></span></div><div>${t('approvedBy')}<span></span></div></div>`;
+}
+function driversExcelRows(){
+ const d=driverReportData(),rows=[
+  ...(companyLogo?[{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''}]:[]),
+  {style:'title',merge:true,text:t('company')},
+  {style:'sub',merge:true,text:`${t('driversReport')} — ${drvPeriodLabel()}`},
+  {style:'header',cells:[t('driver'),t('vehicle'),t('site'),t('trips'),t('workHours'),t('days'),t('deducted')+' ('+t('sar')+')',t('salary')+' ('+t('sar')+')',t('netSalary')+' ('+t('sar')+')']}];
+ d.rows.forEach(x=>rows.push({style:'data',cells:[x.driver.name,(x.vehicle?.name||'—')+(x.vehicle?.plate?' ('+x.vehicle.plate+')':''),x.sites.join('، '),x.trips,x.hours,Number(x.days.toFixed(3)),Number(x.deducted.toFixed(2)),Number(x.salary.toFixed(2)),Number(x.net.toFixed(2))]}));
+ rows.push({style:'grand',cells:[t('grand'),'','',d.trips,d.hours,Number((d.hours/8).toFixed(3)),Number(d.deducted.toFixed(2)),Number(d.salary.toFixed(2)),Number(d.net.toFixed(2))]});
+ if(d.bears)rows.push({style:'data',cells:[t('companyBears'),'','','','','',Number(d.bears.toFixed(2)),'','']});
+ rows.push({style:'data',cells:[t('prepared'),'','','','','','',t('approvedBy'),'']});
+ return rows;
+}
+function shiftDrvPeriod(dir){
+ if(drvReportType==='day')drvAnchor=addDays(drvAnchor,dir);
+ else if(drvReportType==='month')drvAnchor=new Date(drvAnchor.getFullYear(),drvAnchor.getMonth()+dir,1);
+ else if(drvReportType==='custom'){const r=drvPeriodRange();const len=Math.round((new Date(r.to)-new Date(r.from))/86400000)+1;drvCustomFrom=iso(addDays(new Date(r.from+'T12:00:00'),dir*len));drvCustomTo=iso(addDays(new Date(r.to+'T12:00:00'),dir*len));}
+ else drvAnchor=addDays(drvAnchor,dir*7);
+ renderDrivers();
+}
+
+function renderApprovals(){
+ const pend=DB.logs.filter(l=>l.approval_status==='pending');
+ $('approvalsList').innerHTML=pend.map(l=>{const e=eqById(l.equipment_id);return `<div><strong>${esc(e?.name||'')}</strong>${e?repeatBadge(logCountFor(e.id)):''} — ${esc(ownerById(e?.owner_id)?.name||'')} ${chip('pending')}<br>
+ ${l.work_date} · ${t('site')}: ${esc(siteById(l.site_id)?.name||'—')} · ${l.hours} ${t('hours')} · ${t('idleHours')}: ${l.idle_hours||0} · ${t('meter')}: ${l.meter_start??'—'} ← ${l.meter_end??'—'} · ${statusName(l.status)}<br><span class="muted">${t('registeredBy')}: ${esc(userById(l.created_by)?.name||'—')}</span>${lateInfo(l)}
+ ${l.is_late&&!canApproveLate(l)?`<div class="muted">${t('awaitingOwnerApproval')}</div>`:`<div class="row" style="margin-top:6px"><button class="green" data-approve="${l.id}">${t('approve')}</button><button class="danger" data-reject="${l.id}">${t('reject')}</button></div>`}</div>`;}).join('')||`<div class="empty-state">${t('noData')}</div>`;
+ const dpend=(DB.driverLogs||[]).filter(l=>l.approval_status==='pending');
+ if(dpend.length)$('approvalsList').innerHTML=(pend.length?$('approvalsList').innerHTML:'')+dpend.map(l=>{const d=driverById(l.driver_id);return `<div><strong>🚚 ${esc(d?.name||'')}</strong> — ${esc(vehicleById(l.vehicle_id)?.name||'')} ${chip('pending')}<br>
+ ${l.work_date} · ${t('site')}: ${esc(siteById(l.site_id)?.name||'—')} · ${Number(l.trips||0)?money(l.trips)+' '+t('trips'):money(l.hours)+' '+t('hours')}<br><span class="muted">${t('registeredBy')}: ${esc(userById(l.created_by)?.name||'—')}</span>
+ <div class="row" style="margin-top:6px"><button class="green" data-dapprove="${l.id}">${t('approve')}</button><button class="danger" data-dreject="${l.id}">${t('reject')}</button></div></div>`;}).join('');
+ const dset=(id,st)=>{const l=(DB.driverLogs||[]).find(x=>x.id===id);if(l){l.approval_status=st;audit((st==='approved'?'اعتماد':'رفض')+' شغل سواق '+(driverById(l.driver_id)?.name||''));save();renderAll();}};
+ document.querySelectorAll('[data-dapprove]').forEach(b=>b.onclick=()=>dset(b.dataset.dapprove,'approved'));
+ document.querySelectorAll('[data-dreject]').forEach(b=>b.onclick=()=>dset(b.dataset.dreject,'rejected'));
+ const set=(id,st)=>{const l=DB.logs.find(x=>x.id===id);if(l&&l.is_late&&!canApproveLate(l)){alert(t('ownerApprovalOnly'));return;}if(l){l.approval_status=st;audit((st==='approved'?'اعتماد':'رفض')+(l.is_late?' يومية منسية ':' يومية ')+(eqById(l.equipment_id)?.name||'')+' — '+t('registeredBy')+': '+(userById(l.created_by)?.name||'—')+(l.is_late?' — '+t('lateReason')+': '+(l.late_reason||'—'):''));save();renderAll();}};
+ document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>set(b.dataset.approve,'approved'));
+ document.querySelectorAll('[data-reject]').forEach(b=>b.onclick=()=>set(b.dataset.reject,'rejected'));
+ $('auditList').innerHTML=DB.audit.slice(0,30).map(a=>`<div>${esc(a.action)}<br><span class="muted">${esc(a.actor)} · ${new Date(a.created_at).toLocaleString(lang==='ar'?'ar-SA':'en-GB')}</span></div>`).join('')||`<div class="empty-state">${t('noData')}</div>`;
+}
+function renderAccount(){
+ $('accountInfo').innerHTML=`<div><strong>${esc(me.name)}</strong><br>${roleName(me.role)} · ${esc(me.national_id)}<br>
+ ${isOwner()?t('allEquipment'):isContractor()?t('myEquipment')+' — '+esc(ownerById(me.owner_id)?.name||''):''}</div>
+ ${canSeeMoney()?reportData().groups.map(g=>`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(g.owner.name)}</span><strong>${money(g.total)} ${t('sar')}</strong><small>${t('site')}: ${esc(g.sites.join('، '))}</small></div>`).join(''):''}`;
+ $('logoCard').style.display=isOwner()?'':'none';applyLogo();
+ $('permCard').style.display=isOwner()?'':'none';
+ $('adminCard').style.display=isOwner()?'':'none';
+ if(isOwner()){
+  const sel=$('permUser'), cur=sel.value;
+  sel.innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${roleName(u.role)}</option>`).join('');
+  if(cur&&userById(cur))sel.value=cur;
+  $('newUserSite').innerHTML=DB.sites.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  $('newUserOwner').innerHTML=DB.owners.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  $('resetPinUser').innerHTML=DB.users.filter(u=>u.role!=='owner').map(u=>`<option value="${u.id}">${esc(u.name)} — ${roleName(u.role)}</option>`).join('');
+  const u=userById(sel.value);
+  $('permChecks').innerHTML=SECTIONS.map(s=>`<div><label style="margin:4px 0"><input type="checkbox" data-perm="${s}" ${(u?.permissions||[]).includes(s)?'checked':''} style="width:auto"> ${t('perm'+s.charAt(0).toUpperCase()+s.slice(1))}</label></div>`).join('');
+ }
+}
+function renderAll(){renderTabs();renderHome();renderOwners();renderLogs();renderReport();renderDrivers();renderApprovals();renderAccount();showTab(currentTab);}
+function loginAs(u){me=u;document.body.classList.remove('login-mode');$('demoBanner').classList.add('hidden');$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('tabs').classList.remove('hidden');$('logout').classList.remove('hidden');currentTab='home';renderAll();}
+function logout(){me=null;document.body.classList.add('login-mode');$('demoBanner').classList.remove('hidden');$('loginView').classList.remove('hidden');$('appView').classList.add('hidden');$('tabs').classList.add('hidden');$('logout').classList.add('hidden');}
+$('contractorPrevWeek').onclick=()=>{contractorWeekStart=addDays(contractorWeekStart,-7);renderContractorWeek();};
+$('contractorThisWeek').onclick=()=>{contractorWeekStart=satOf(new Date());renderContractorWeek();};
+$('contractorNextWeek').onclick=()=>{contractorWeekStart=addDays(contractorWeekStart,7);renderContractorWeek();};
+$('loginBtn').onclick=async()=>{
+ const id=$('nationalId').value.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).trim(), pin=$('password').value.trim();
+ if(!sb){$('loginMsg').textContent='لسه ما اتحطتش إعدادات Supabase في config.js';return;}
+ if(!/^[12]\d{9}$/.test(id)||!/^\d{6,8}$/.test(pin)){$('loginMsg').textContent=t('badLogin');return;}
+ $('loginMsg').textContent='جاري الدخول…';
+ const {error}=await sb.auth.signInWithPassword({email:'id'+id+'@equipment.atharaltamayoz.sa',password:pin});
+ if(error){$('loginMsg').textContent=t('badLogin');return;}
+ try{const myProfile=await loadState();const u=DB.users.find(x=>x.id===myProfile.id);if(!u)throw new Error('no profile');$('loginMsg').textContent='';loginAs(u);}
+ catch(e){await sb.auth.signOut();$('loginMsg').textContent='الحساب مش مفعّل في نظام المعدات، كلم صاحب الشركة.';}
+};
+$('logout').onclick=async()=>{if(sb)await sb.auth.signOut();logout();};
+$('langBtn').onclick=()=>{lang=lang==='ar'?'en':'ar';applyLang();};
+document.querySelectorAll('[data-scroll]').forEach(b=>b.onclick=()=>{const e=$(b.dataset.scroll);if(e)e.scrollIntoView({behavior:'smooth'});});
+$('eqSearch').oninput=renderOwners;
+$('newEqName').oninput=e=>{if(PRESETS[e.target.value]!=null)$('newEqRate').value=PRESETS[e.target.value];};
+$('addOwnerBtn').onclick=()=>{
+ const name=$('newOwnerName').value.trim();if(!name){$('ownerMsg').textContent=t('fillRequired');return;}
+ const oid=nid('own');DB.owners.push({id:oid,name,separate:$('newOwnerSeparate').value==='1'});
+ audit('إضافة صاحب معدات: '+name);save();$('newOwnerName').value='';$('ownerMsg').textContent=t('saved')+' — أنشئ حسابه من تبويب حسابي';renderAll();
+};
+$('addEqBtn').onclick=()=>{
+ const name=$('newEqName').value.trim(),rate=Number($('newEqRate').value);
+ if(!name||!(rate>0)){$('eqMsg').textContent=t('fillRequired');return;}
+ DB.equipment.push({id:nid('eq'),owner_id:$('newEqOwner').value,name,daily_rate:rate});
+ audit('إضافة معدة: '+name);save();$('newEqName').value='';$('newEqRate').value='';$('eqMsg').textContent=t('saved');renderAll();
+};
+$('logDate').onchange=syncLateReason;
+$('addLogBtn').onclick=()=>{
+ if(me.role!=='supervisor'){$('logMsg').textContent=t('siteOnly');return;}
+ const e=eqById($('logEquipment').value),hours=Number($('logHours').value),date=$('logDate').value;
+ if(!e||!date||!(hours>0)||hours>24){$('logMsg').textContent=t('fillRequired');return;}
+ if(date>iso(new Date())){$('logMsg').textContent=t('futureDate');return;}
+ const isLate=date<iso(new Date()), lateReason=$('logLateReason').value.trim();
+ if(isLate&&!lateReason){syncLateReason();$('logMsg').textContent=t('lateReasonRequired');$('logLateReason').focus();return;}
+ const site=me.site_id;
+ DB.logs.push({id:nid('log'),equipment_id:e.id,site_id:site,work_date:date,hours,idle_hours:Number($('logIdle').value||0),
+  meter_start:$('logMeterStart').value===''?null:Number($('logMeterStart').value),meter_end:$('logMeterEnd').value===''?null:Number($('logMeterEnd').value),
+  status:$('logStatus').value,notes:$('logNotes').value.trim(),created_by:me.id,created_at:new Date().toISOString(),is_late:isLate,late_reason:isLate?lateReason:'',approval_status:'pending',daily_rate:e.daily_rate});
+ audit((isLate?'تسجيل يومية منسية بتاريخ سابق: ':'تسجيل يومية معدة: ')+e.name+' — '+t('registeredBy')+': '+me.name+(isLate?' — '+t('lateReason')+': '+lateReason:''));
+ save();$('logLateReason').value='';renderAll();$('logMsg').textContent=t('savedPendingApproval');
+};
+function shiftPeriod(dir){
+ if(reportType==='day')reportAnchor=addDays(reportAnchor,dir);
+ else if(reportType==='month')reportAnchor=new Date(reportAnchor.getFullYear(),reportAnchor.getMonth()+dir,1);
+ else if(reportType==='custom'){const r=periodRange();const len=Math.round((new Date(r.to)-new Date(r.from))/86400000)+1;customFrom=iso(addDays(new Date(r.from+'T12:00:00'),dir*len));customTo=iso(addDays(new Date(r.to+'T12:00:00'),dir*len));}
+ else reportAnchor=addDays(reportAnchor,dir*7);
+ renderOwners();renderReport();renderAccount();
+}
+document.querySelectorAll('#periodCaps button').forEach(b=>b.onclick=()=>{const prev=periodRange();reportType=b.dataset.period;if(reportType==='custom'){customFrom=prev.from;customTo=prev.to;}renderOwners();renderReport();renderAccount();});
+$('reportFrom').onchange=e=>{if(e.target.value){customFrom=e.target.value;reportType='custom';renderOwners();renderReport();renderAccount();}};
+$('reportTo').onchange=e=>{if(e.target.value){customTo=e.target.value;reportType='custom';renderOwners();renderReport();renderAccount();}};
+$('prevWeek').onclick=()=>shiftPeriod(-1);
+$('nextWeek').onclick=()=>shiftPeriod(1);
+$('thisWeek').onclick=()=>{reportAnchor=new Date();const r=reportType==='custom'?{from:iso(satOf(new Date())),to:iso(addDays(satOf(new Date()),6))}:null;if(r){customFrom=r.from;customTo=r.to;}renderOwners();renderReport();renderAccount();};
+function excelRows(){
+ const d=reportData(),rows=[
+  ...(companyLogo?[{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''}]:[]),
+  {style:'title',merge:true,text:t('company')},
+  {style:'sub',merge:true,text:`${t('weeklyReport')} — ${periodLabel()}`},
+  {style:'header',cells:[t('equipment'),t('site'),t('workHours'),t('days'),t('idleHours'),t('rate'),t('amount')+' ('+t('sar')+')']}];
+ const add=(title,groups,total)=>{if(!groups.length)return;rows.push({style:'section',merge:true,text:title});
+  groups.forEach(g=>{rows.push({style:'owner',merge:true,text:g.owner.name});
+   g.eqs.forEach(x=>rows.push({style:'data',cells:[x.eq.name+(x.logs>1?' ×'+x.logs:''),x.sites.join('، '),x.hours,Number(x.days.toFixed(3)),x.idle,x.eq.daily_rate,Number(x.amount.toFixed(2))]}));
+   rows.push({style:'subtotal',cells:[t('ownerTotal')+' '+g.owner.name,g.sites.join('، '),g.hours,Number((g.hours/8).toFixed(3)),g.idle,'',Number(g.total.toFixed(2))]});});
+  rows.push({style:'sectionTotal',cells:[t('sectionTotal'),'','','','','',Number(total.toFixed(2))]});};
+ add(t('mainSection'),d.main,d.mainTotal);add(t('separateSection'),d.sep,d.sepTotal);
+ rows.push({style:'grand',cells:[t('grand'),'','','','','',Number(d.grand.toFixed(2))]});
+ rows.push({style:'data',cells:[t('prepared'),'','','','',t('approvedBy'),'']});
+ return rows;
+}
+$('exportXlsx').onclick=()=>{const r=periodRange();ReportExport.xlsx('equipment-report-'+r.from+'_'+r.to+'.xlsx',t('weeklyReport'),[30,28,14,12,14,14,18],excelRows(),companyLogo?{dataUrl:companyLogo,width:companyLogoDims?.w,height:companyLogoDims?.h}:null);$('reportMsg').textContent=t('saved');};
+$('exportPdf').onclick=()=>ReportExport.pdfOrPrint('reportCard');
+$('printReport').onclick=()=>ReportExport.pdfOrPrint('reportCard');
+$('copySummary').onclick=async()=>{
+ const d=reportData(),txt=[t('weeklyReport')+' — '+periodLabel(),
+  ...d.groups.map(g=>g.owner.name+' ('+t('site')+': '+g.sites.join('، ')+'): '+money(g.total)+' '+t('sar')),t('grand')+': '+money(d.grand)+' '+t('sar')].join('\n');
+ try{await navigator.clipboard.writeText(txt);}catch(e){}
+ $('reportMsg').textContent=t('copied');
+};
+
+$('addVehicleBtn').onclick=()=>{
+ const name=$('newVehicleName').value.trim();if(!name){$('vehicleMsg').textContent=t('fillRequired');return;}
+ DB.vehicles.push({id:nid('veh'),name,plate:$('newVehiclePlate').value.trim(),type:$('newVehicleType').value});
+ audit('إضافة سيارة/معدة شركة: '+name);save();$('newVehicleName').value='';$('newVehiclePlate').value='';$('vehicleMsg').textContent=t('saved');renderAll();
+};
+$('addDriverBtn').onclick=()=>{
+ const name=$('newDriverName').value.trim(),salary=Number($('newDriverSalary').value||0);
+ if(!name||!$('newDriverVehicle').value){$('driverMsg').textContent=t('fillRequired');return;}
+ DB.drivers.push({id:nid('drv'),name,vehicle_id:$('newDriverVehicle').value,salary});
+ audit('إضافة سواق شركة: '+name);save();$('newDriverName').value='';$('newDriverSalary').value='';$('driverMsg').textContent=t('saved');renderAll();
+};
+$('addDrvLogBtn').onclick=()=>{
+ if(me.role!=='supervisor'){$('drvLogMsg').textContent=t('siteOnly');return;}
+ const d=driverById($('drvLogDriver').value),trips=Number($('drvLogTrips').value||0),hours=Number($('drvLogHours').value||0),date=$('drvLogDate').value;
+ if(!d||!date){$('drvLogMsg').textContent=t('fillRequired');return;}
+ if(!(trips>0)&&!(hours>0)){$('drvLogMsg').textContent=t('tripsOrHours');return;}
+ if(hours>24){$('drvLogMsg').textContent=t('fillRequired');return;}
+ DB.driverLogs.push({id:nid('dl'),driver_id:d.id,vehicle_id:d.vehicle_id,site_id:me.site_id,work_date:date,trips,hours,notes:$('drvLogNotes').value.trim(),created_by:me.id,approval_status:'pending'});
+ audit('تسجيل شغل سواق: '+d.name+' — '+t('registeredBy')+': '+me.name);save();$('drvLogTrips').value='';$('drvLogHours').value='';$('drvLogNotes').value='';$('drvLogMsg').textContent=t('saved');renderAll();
+};
+$('addVioBtn').onclick=()=>{
+ if(!granted('drivers'))return;
+ const d=driverById($('vioDriver').value),amount=Number($('vioAmount').value),date=$('vioDate').value;
+ if(!d||!date||!(amount>0)){$('vioMsg').textContent=t('fillRequired');return;}
+ DB.violations.push({id:nid('vio'),driver_id:d.id,vehicle_id:d.vehicle_id,work_date:date,type:$('vioType').value,amount,driver_fault:$('vioFault').value==='1',notes:$('vioNotes').value.trim(),created_by:me.id});
+ audit('تسجيل مخالفة سواق: '+d.name+' '+money(amount)+' '+t('sar'));save();$('vioAmount').value='';$('vioNotes').value='';$('vioMsg').textContent=t('saved');renderAll();
+};
+document.querySelectorAll('#drvPeriodCaps button').forEach(b=>b.onclick=()=>{const prev=drvPeriodRange();drvReportType=b.dataset.dperiod;if(drvReportType==='custom'){drvCustomFrom=prev.from;drvCustomTo=prev.to;}renderDrivers();});
+$('drvReportFrom').onchange=e=>{if(e.target.value){drvCustomFrom=e.target.value;drvReportType='custom';renderDrivers();}};
+$('drvReportTo').onchange=e=>{if(e.target.value){drvCustomTo=e.target.value;drvReportType='custom';renderDrivers();}};
+$('drvPrev').onclick=()=>shiftDrvPeriod(-1);
+$('drvNext').onclick=()=>shiftDrvPeriod(1);
+$('drvCurrent').onclick=()=>{drvAnchor=new Date();if(drvReportType==='custom'){drvCustomFrom=iso(satOf(new Date()));drvCustomTo=iso(addDays(satOf(new Date()),6));}renderDrivers();};
+$('drvExportXlsx').onclick=()=>{const r=drvPeriodRange();ReportExport.xlsx('drivers-report-'+r.from+'_'+r.to+'.xlsx',t('driversReport'),[26,26,24,12,12,12,18,16,18],driversExcelRows(),companyLogo?{dataUrl:companyLogo,width:companyLogoDims?.w,height:companyLogoDims?.h}:null);$('drvReportMsg').textContent=t('saved');};
+$('drvExportPdf').onclick=()=>ReportExport.pdfOrPrint('drvReportCard');
+$('drvPrint').onclick=()=>ReportExport.pdfOrPrint('drvReportCard');
+$('drvCopy').onclick=async()=>{
+ const d=driverReportData(),txt=[t('driversReport')+' — '+drvPeriodLabel(),
+  ...d.rows.map(x=>x.driver.name+' ('+(x.vehicle?.name||'—')+'): '+money(x.trips)+' '+t('trips')+' · '+money(x.hours)+' '+t('hours')+' · '+t('deducted')+' '+money(x.deducted)+' '+t('sar')+' · '+t('netSalary')+' '+money(x.net)+' '+t('sar')),
+  t('grand')+': '+money(d.trips)+' '+t('trips')+' · '+money(d.hours)+' '+t('hours')+' · '+t('netSalary')+' '+money(d.net)+' '+t('sar')].join('\n');
+ try{await navigator.clipboard.writeText(txt);}catch(e){}
+ $('drvReportMsg').textContent=t('copied');
+};
+
+$('permUser').onchange=renderAccount;
+$('savePermBtn').onclick=()=>{
+ if(!isOwner())return;const u=userById($('permUser').value);if(!u)return;
+ u.permissions=[...document.querySelectorAll('[data-perm]:checked')].map(c=>c.dataset.perm);
+ audit('منح صلاحيات: '+u.name+' ← '+(u.permissions.join(', ')||'لا شيء'));save();$('permMsg').textContent=t('saved');renderAll();
+};
+$('logoFile').onchange=()=>{
+ const f=$('logoFile').files&&$('logoFile').files[0];$('logoFile').value='';
+ if(!f||!isOwner())return;
+ const url=URL.createObjectURL(f),img=new Image();
+ img.onload=()=>{
+  try{
+   const scale=Math.min(1,512/Math.max(img.naturalWidth,img.naturalHeight));
+   const w=Math.max(1,Math.round(img.naturalWidth*scale)),h=Math.max(1,Math.round(img.naturalHeight*scale));
+   const c=document.createElement('canvas');c.width=w;c.height=h;
+   c.getContext('2d').drawImage(img,0,0,w,h);
+   let data=c.toDataURL('image/png');
+   if(data.length>900000){const c2=document.createElement('canvas');c2.width=Math.round(w/2);c2.height=Math.round(h/2);c2.getContext('2d').drawImage(c,0,0,c2.width,c2.height);data=c2.toDataURL('image/png');}
+   companyLogo=data;companyLogoDims={w,h};audit('رفع شعار الشركة');save();renderAll();$('logoMsg').textContent=t('logoSaved');
+  }catch(e){$('logoMsg').textContent=t('logoBad');}
+  URL.revokeObjectURL(url);
+ };
+ img.onerror=()=>{URL.revokeObjectURL(url);$('logoMsg').textContent=t('logoBad');};
+ img.src=url;
+};
+$('removeLogoBtn').onclick=()=>{
+ if(!isOwner())return;
+ companyLogo='';companyLogoDims=null;
+ audit('إزالة شعار الشركة');save();renderAll();$('logoMsg').textContent=t('logoRemoved');
+};
+$('backupBtn').onclick=()=>ReportExport.saveText('equipment-backup.json','application/json',JSON.stringify({...DB,company_logo:companyLogo||null},null,2));
+
+$('addSiteBtn').onclick=()=>{if(!isOwner())return;const name=$('newSiteName').value.trim();if(!name){$('siteMsg').textContent=t('fillRequired');return;}DB.sites.push({id:nid('site'),name});audit('إضافة موقع عمل: '+name);save();$('newSiteName').value='';$('siteMsg').textContent=t('saved');renderAll();};
+$('createUserBtn').onclick=async()=>{
+ if(!isOwner()||!sb)return;
+ const body={action:'create',full_name:$('newUserName').value.trim(),national_id:$('newUserNationalId').value.trim(),pin:$('newUserPin').value.trim(),role:$('newUserRole').value,site_id:$('newUserSite').value||null,owner_id:$('newUserOwner').value||null};
+ if(!body.full_name||!/^[12]\d{9}$/.test(body.national_id)||!/^\d{6,8}$/.test(body.pin)){$('createUserMsg').textContent='راجع الاسم ورقم الهوية والرقم السري (6–8 أرقام)';return;}
+ if(body.role==='supervisor'&&!body.site_id){$('createUserMsg').textContent='أضف موقع عمل الأول ثم اختره للمراقب';return;}
+ if(body.role==='contractor'&&!body.owner_id){$('createUserMsg').textContent='أضف صاحب معدات الأول ثم اختره للمقاول';return;}
+ $('createUserMsg').textContent='جاري إنشاء الحساب…';
+ const {data,error}=await sb.functions.invoke('create-user',{body});
+ if(error||data?.error){$('createUserMsg').textContent='ما اتعملش الحساب: '+(data?.error||error.message);return;}
+ $('createUserMsg').textContent='تم إنشاء الحساب. سلّم الرقم السري المؤقت لصاحبه مباشرة.';
+ $('newUserName').value='';$('newUserNationalId').value='';$('newUserPin').value='';
+ const myId=me.id;await loadState();me=DB.users.find(u=>u.id===myId)||me;renderAll();
+};
+$('resetPinBtn').onclick=async()=>{
+ if(!isOwner()||!sb)return;
+ const body={action:'reset_pin',user_id:$('resetPinUser').value,pin:$('resetPinValue').value.trim()};
+ if(!body.user_id||!/^\d{6,8}$/.test(body.pin)){$('resetPinMsg').textContent='اختر الحساب واكتب رقمًا سريًا من 6–8 أرقام';return;}
+ const {data,error}=await sb.functions.invoke('create-user',{body});
+ if(error||data?.error){$('resetPinMsg').textContent='ما اتغيرش الرقم السري: '+(data?.error||error.message);return;}
+ $('resetPinValue').value='';$('resetPinMsg').textContent='تم. سلّم الرقم السري الجديد لصاحبه مباشرة.';
+};
+// Restore existing session on reload
+(async()=>{if(!sb)return;const {data}=await sb.auth.getSession();if(!data.session)return;try{const p=await loadState();const u=DB.users.find(x=>x.id===p.id);if(u)loginAs(u);}catch(e){console.error(e);}})();
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{});}
+setInterval(()=>{if(me)renderHome();},30000);
+applyLang();
+window.__eqTest={get DB(){return DB;},loginAs,reportData,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,excelRows,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
+})();

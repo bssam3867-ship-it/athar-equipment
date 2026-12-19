@@ -1,0 +1,431 @@
+-- تطبيق المعدات المنفصل — Supabase schema
+-- شغّل هذا الملف مرة واحدة في SQL Editor لمشروع جديد خاص بالمعدات.
+-- لا توجد سياسات وصول مباشر للجداول: الواجهة تستخدم RPCs تتحقق من الدور والصلاحية والموقع وصاحب المعدات.
+
+create extension if not exists pgcrypto;
+
+create table if not exists public.sites (
+  id text primary key,
+  name text not null check (length(trim(name)) > 0),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.owners (
+  id text primary key,
+  name text not null check (length(trim(name)) > 0),
+  separate boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null check (length(trim(name)) > 0),
+  role text not null check (role in ('owner','supervisor','contractor')),
+  national_id text not null unique check (national_id ~ '^[12][0-9]{9}$'),
+  permissions text[] not null default '{}',
+  site_id text references public.sites(id) on delete set null,
+  owner_id text references public.owners(id) on delete set null,
+  created_at timestamptz not null default now(),
+  check (role <> 'supervisor' or site_id is not null),
+  check (role <> 'contractor' or owner_id is not null)
+);
+
+create table if not exists public.equipment (
+  id text primary key,
+  owner_id text not null references public.owners(id) on delete restrict,
+  name text not null check (length(trim(name)) > 0),
+  daily_rate numeric not null check (daily_rate > 0),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.logs (
+  id text primary key,
+  equipment_id text not null references public.equipment(id) on delete restrict,
+  site_id text not null references public.sites(id) on delete restrict,
+  work_date date not null check (work_date <= current_date),
+  hours numeric not null check (hours > 0 and hours <= 24),
+  idle_hours numeric not null default 0 check (idle_hours >= 0 and idle_hours <= 24),
+  meter_start numeric,
+  meter_end numeric,
+  status text not null default 'work' check (status in ('work','idle','breakdown','maintenance','rain')),
+  notes text not null default '',
+  created_by uuid not null references public.profiles(id) on delete restrict,
+  is_late boolean not null default false,
+  late_reason text not null default '',
+  approval_status text not null default 'pending' check (approval_status in ('pending','approved','rejected')),
+  daily_rate numeric not null check (daily_rate > 0),
+  created_at timestamptz not null default now(),
+  check (not is_late or length(trim(late_reason)) > 0)
+);
+
+create table if not exists public.vehicles (
+  id text primary key,
+  name text not null check (length(trim(name)) > 0),
+  plate text not null default '',
+  type text not null default 'vehicle' check (type in ('vehicle','equipment')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.drivers (
+  id text primary key,
+  name text not null check (length(trim(name)) > 0),
+  vehicle_id text references public.vehicles(id) on delete set null,
+  salary numeric not null default 0 check (salary >= 0),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.driver_logs (
+  id text primary key,
+  driver_id text not null references public.drivers(id) on delete restrict,
+  vehicle_id text references public.vehicles(id) on delete set null,
+  site_id text not null references public.sites(id) on delete restrict,
+  work_date date not null check (work_date <= current_date),
+  trips numeric not null default 0 check (trips >= 0),
+  hours numeric not null default 0 check (hours >= 0 and hours <= 24),
+  notes text not null default '',
+  created_by uuid not null references public.profiles(id) on delete restrict,
+  approval_status text not null default 'pending' check (approval_status in ('pending','approved','rejected')),
+  created_at timestamptz not null default now(),
+  check (trips > 0 or hours > 0)
+);
+
+create table if not exists public.violations (
+  id text primary key,
+  driver_id text not null references public.drivers(id) on delete restrict,
+  vehicle_id text references public.vehicles(id) on delete set null,
+  work_date date not null,
+  type text not null default 'other',
+  amount numeric not null check (amount > 0),
+  driver_fault boolean not null default true,
+  notes text not null default '',
+  created_by uuid not null references public.profiles(id) on delete restrict,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.audit (
+  id bigint generated always as identity primary key,
+  actor text not null,
+  actor_id uuid,
+  action text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.company_profile (
+  id int primary key check (id = 1),
+  logo text,
+  logo_dims jsonb
+);
+insert into public.company_profile(id) values (1) on conflict (id) do nothing;
+
+-- بيانات بداية من تقرير بسام (قابلة للتعديل من التطبيق). لا يوميات وهمية.
+insert into public.sites(id,name) values
+  ('site-aziziyah','العزيزية'),
+  ('site-king-fahd','حي الملك فهد')
+on conflict (id) do nothing;
+
+insert into public.owners(id,name,separate) values
+  ('own-abu-asad','أبو أسد',false),
+  ('own-ahmed-mansour','أحمد منصور',false),
+  ('own-crane-abu-badr','كرين أبو بدر',false),
+  ('own-abu-saeed','أبو سعيد',true),
+  ('own-company','الشركة',true),
+  ('own-fares','فارس الإنجاز',true)
+on conflict (id) do nothing;
+
+insert into public.equipment(id,owner_id,name,daily_rate) values
+  ('eq-abu-asad-boom','own-abu-asad','بوكلين',750),
+  ('eq-abu-asad-jcb','own-abu-asad','رافعة JCB',650),
+  ('eq-ahmed-jcb','own-ahmed-mansour','JCB أحمد منصور',550),
+  ('eq-crane-25','own-crane-abu-badr','كرين 25 طن',450)
+on conflict (id) do nothing;
+-- ملحوظة: سعر كرين أبو بدر 450 افتراض سابق بانتظار تأكيد بسام، عدّله من التطبيق عند الحاجة.
+
+alter table public.sites enable row level security;
+alter table public.owners enable row level security;
+alter table public.profiles enable row level security;
+alter table public.equipment enable row level security;
+alter table public.logs enable row level security;
+alter table public.vehicles enable row level security;
+alter table public.drivers enable row level security;
+alter table public.driver_logs enable row level security;
+alter table public.violations enable row level security;
+alter table public.audit enable row level security;
+alter table public.company_profile enable row level security;
+-- لا policies مباشرة عمدًا: anon/authenticated لا يقرأون الجداول مباشرة.
+
+create or replace function public.my_profile()
+returns public.profiles
+language sql stable security definer set search_path = public
+as $$ select * from public.profiles where id = auth.uid() $$;
+
+create or replace function public.has_perm(p text)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and (role = 'owner' or p = any(permissions))
+  )
+$$;
+
+create or replace function public.get_state()
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  me public.profiles;
+  can_money boolean;
+  can_drivers boolean;
+  result jsonb;
+begin
+  select * into me from public.profiles where id = auth.uid();
+  if me.id is null then raise exception 'no profile'; end if;
+  can_money := me.role in ('owner','contractor') or 'report' = any(me.permissions) or 'owners' = any(me.permissions);
+  can_drivers := me.role = 'owner' or 'drivers' = any(me.permissions);
+
+  select jsonb_build_object(
+    'me', jsonb_build_object('id',me.id,'name',me.name,'role',me.role,'national_id',me.national_id,
+      'permissions',to_jsonb(me.permissions),'site_id',me.site_id,'owner_id',me.owner_id),
+    'users', coalesce((select jsonb_agg(jsonb_build_object(
+        'id',p.id,'name',p.name,'role',p.role,
+        'national_id', case when p.id=me.id then p.national_id else '******' || right(p.national_id,4) end,
+        'permissions', case when me.role='owner' or p.id=me.id then to_jsonb(p.permissions) else '[]'::jsonb end,
+        'site_id',p.site_id,'owner_id',p.owner_id) order by p.name)
+      from public.profiles p
+      where me.role='owner' or p.id=me.id or p.role in ('owner','supervisor')), '[]'::jsonb),
+    'sites', coalesce((select jsonb_agg(to_jsonb(s) order by s.name) from public.sites s), '[]'::jsonb),
+    'owners', coalesce((select jsonb_agg(to_jsonb(o) order by o.name) from public.owners o
+      where me.role <> 'contractor' or o.id = me.owner_id), '[]'::jsonb),
+    'equipment', coalesce((select jsonb_agg(jsonb_build_object(
+        'id',e.id,'owner_id',e.owner_id,'name',e.name,
+        'daily_rate', case when can_money then e.daily_rate else 0 end) order by e.name)
+      from public.equipment e
+      where me.role <> 'contractor' or e.owner_id = me.owner_id), '[]'::jsonb),
+    'logs', coalesce((select jsonb_agg(jsonb_build_object(
+        'id',l.id,'equipment_id',l.equipment_id,'site_id',l.site_id,'work_date',l.work_date,
+        'hours',l.hours,'idle_hours',l.idle_hours,'meter_start',l.meter_start,'meter_end',l.meter_end,
+        'status',l.status,'notes',l.notes,'created_by',l.created_by,'is_late',l.is_late,
+        'late_reason',l.late_reason,'approval_status',l.approval_status,
+        'daily_rate', case when can_money then l.daily_rate else 0 end,
+        'created_at',l.created_at) order by l.work_date desc)
+      from public.logs l join public.equipment e on e.id=l.equipment_id
+      where (me.role='owner')
+         or (me.role='contractor' and e.owner_id=me.owner_id)
+         or (me.role='supervisor' and (l.site_id=me.site_id or 'approvals'=any(me.permissions) or 'report'=any(me.permissions) or 'owners'=any(me.permissions)))), '[]'::jsonb),
+    'vehicles', case when can_drivers or me.role='supervisor'
+      then coalesce((select jsonb_agg(to_jsonb(v) order by v.name) from public.vehicles v),'[]'::jsonb)
+      else '[]'::jsonb end,
+    'drivers', case when can_drivers or me.role='supervisor'
+      then coalesce((select jsonb_agg(jsonb_build_object('id',d.id,'name',d.name,'vehicle_id',d.vehicle_id,
+        'salary', case when can_drivers then d.salary else 0 end) order by d.name) from public.drivers d),'[]'::jsonb)
+      else '[]'::jsonb end,
+    'driver_logs', case when can_drivers or me.role='supervisor'
+      then coalesce((select jsonb_agg(to_jsonb(dl) order by dl.work_date desc) from public.driver_logs dl
+        where can_drivers or dl.site_id=me.site_id),'[]'::jsonb)
+      else '[]'::jsonb end,
+    'violations', case when can_drivers
+      then coalesce((select jsonb_agg(to_jsonb(v) order by v.work_date desc) from public.violations v),'[]'::jsonb)
+      else '[]'::jsonb end,
+    'audit', case when me.role='owner' or 'approvals'=any(me.permissions)
+      then coalesce((select jsonb_agg(jsonb_build_object('id',a.id::text,'actor',a.actor,'action',a.action,'created_at',a.created_at)
+        order by a.created_at desc) from (select * from public.audit order by created_at desc limit 100) a),'[]'::jsonb)
+      else '[]'::jsonb end,
+    'logo', (select logo from public.company_profile where id=1),
+    'logo_dims', (select logo_dims from public.company_profile where id=1)
+  ) into result;
+  return result;
+end $$;
+
+create or replace function public.set_logo(p_logo text, p_dims jsonb)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare me public.profiles;
+begin
+  select * into me from public.profiles where id=auth.uid();
+  if me.role <> 'owner' then raise exception 'forbidden'; end if;
+  if p_logo is not null and (length(p_logo) > 1200000 or p_logo !~ '^data:image/(png|jpeg);base64,') then
+    raise exception 'invalid logo';
+  end if;
+  update public.company_profile set logo=p_logo, logo_dims=p_dims where id=1;
+  insert into public.audit(actor,actor_id,action) values (me.name,me.id, case when p_logo is null then 'إزالة شعار الشركة' else 'رفع شعار الشركة' end);
+end $$;
+
+create or replace function public.apply_changes(p_changes jsonb)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  me public.profiles;
+  item jsonb;
+  del_id text;
+  existing public.logs;
+  existing_dl public.driver_logs;
+begin
+  select * into me from public.profiles where id=auth.uid();
+  if me.id is null then raise exception 'no profile'; end if;
+
+  -- صلاحيات يمنحها صاحب الشركة فقط
+  for item in select * from jsonb_array_elements(coalesce(p_changes->'permissions','[]'::jsonb)) loop
+    if me.role <> 'owner' then raise exception 'forbidden permissions'; end if;
+    update public.profiles set permissions = coalesce(
+      (select array_agg(x) from jsonb_array_elements_text(item->'permissions') x
+       where x in ('owners','logs','report','drivers','approvals')), '{}')
+    where id=(item->>'id')::uuid and role <> 'owner';
+    insert into public.audit(actor,actor_id,action) values (me.name,me.id,'تحديث صلاحيات حساب');
+  end loop;
+
+  -- كيانات يديرها صاحب الشركة فقط
+  if p_changes ? 'sites' or p_changes ? 'owners' or p_changes ? 'equipment'
+     or p_changes ? 'vehicles' or p_changes ? 'drivers' or p_changes ? 'violations' then
+    if me.role <> 'owner' and not ('drivers'=any(me.permissions) and not (p_changes ? 'sites' or p_changes ? 'owners' or p_changes ? 'equipment')) then
+      raise exception 'forbidden';
+    end if;
+  end if;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{sites,upserts}','[]'::jsonb)) loop
+    insert into public.sites(id,name) values(item->>'id',trim(item->>'name'))
+    on conflict(id) do update set name=excluded.name;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{sites,deletes}','[]'::jsonb)) loop
+    delete from public.sites where id=del_id;
+  end loop;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{owners,upserts}','[]'::jsonb)) loop
+    insert into public.owners(id,name,separate) values(item->>'id',trim(item->>'name'),coalesce((item->>'separate')::boolean,false))
+    on conflict(id) do update set name=excluded.name,separate=excluded.separate;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{owners,deletes}','[]'::jsonb)) loop
+    delete from public.owners where id=del_id;
+  end loop;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{equipment,upserts}','[]'::jsonb)) loop
+    insert into public.equipment(id,owner_id,name,daily_rate)
+    values(item->>'id',item->>'owner_id',trim(item->>'name'),(item->>'daily_rate')::numeric)
+    on conflict(id) do update set owner_id=excluded.owner_id,name=excluded.name,daily_rate=excluded.daily_rate;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{equipment,deletes}','[]'::jsonb)) loop
+    delete from public.equipment where id=del_id;
+  end loop;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{vehicles,upserts}','[]'::jsonb)) loop
+    insert into public.vehicles(id,name,plate,type)
+    values(item->>'id',trim(item->>'name'),coalesce(item->>'plate',''),coalesce(item->>'type','vehicle'))
+    on conflict(id) do update set name=excluded.name,plate=excluded.plate,type=excluded.type;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{vehicles,deletes}','[]'::jsonb)) loop
+    delete from public.vehicles where id=del_id;
+  end loop;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{drivers,upserts}','[]'::jsonb)) loop
+    insert into public.drivers(id,name,vehicle_id,salary)
+    values(item->>'id',trim(item->>'name'),nullif(item->>'vehicle_id',''),coalesce((item->>'salary')::numeric,0))
+    on conflict(id) do update set name=excluded.name,vehicle_id=excluded.vehicle_id,salary=excluded.salary;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{drivers,deletes}','[]'::jsonb)) loop
+    delete from public.drivers where id=del_id;
+  end loop;
+
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{violations,upserts}','[]'::jsonb)) loop
+    insert into public.violations(id,driver_id,vehicle_id,work_date,type,amount,driver_fault,notes,created_by)
+    values(item->>'id',item->>'driver_id',nullif(item->>'vehicle_id',''),(item->>'work_date')::date,
+      coalesce(item->>'type','other'),(item->>'amount')::numeric,coalesce((item->>'driver_fault')::boolean,true),
+      coalesce(item->>'notes',''),me.id)
+    on conflict(id) do update set driver_id=excluded.driver_id,vehicle_id=excluded.vehicle_id,
+      work_date=excluded.work_date,type=excluded.type,amount=excluded.amount,
+      driver_fault=excluded.driver_fault,notes=excluded.notes;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{violations,deletes}','[]'::jsonb)) loop
+    delete from public.violations where id=del_id;
+  end loop;
+
+  -- يوميات المعدات: التسجيل من مراقب موقعه فقط، والاعتماد من المالك أو صاحب صلاحية الاعتمادات غير المسجّل
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{logs,upserts}','[]'::jsonb)) loop
+    select * into existing from public.logs where id=item->>'id';
+    if existing.id is null then
+      if me.role <> 'supervisor' then raise exception 'only site supervisor logs equipment'; end if;
+      if item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
+      insert into public.logs(id,equipment_id,site_id,work_date,hours,idle_hours,meter_start,meter_end,
+        status,notes,created_by,is_late,late_reason,approval_status,daily_rate)
+      select item->>'id',e.id,me.site_id,(item->>'work_date')::date,(item->>'hours')::numeric,
+        coalesce((item->>'idle_hours')::numeric,0),
+        nullif(item->>'meter_start','')::numeric,nullif(item->>'meter_end','')::numeric,
+        coalesce(item->>'status','work'),coalesce(item->>'notes',''),me.id,
+        (item->>'work_date')::date < current_date,
+        case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
+        'pending',e.daily_rate
+      from public.equipment e where e.id=item->>'equipment_id';
+      if not found then raise exception 'equipment not found'; end if;
+      insert into public.audit(actor,actor_id,action)
+      values(me.name,me.id,'تسجيل يومية معدة' || case when (item->>'work_date')::date<current_date then ' منسية — سبب التأخير: '||coalesce(item->>'late_reason','') else '' end);
+    else
+      -- التعديل المسموح أونلاين: تغيير حالة الاعتماد فقط
+      if item->>'approval_status' is distinct from existing.approval_status then
+        if not (me.role='owner' or ('approvals'=any(me.permissions) and existing.created_by<>me.id)) then
+          raise exception 'forbidden approval';
+        end if;
+        update public.logs set approval_status=item->>'approval_status' where id=existing.id;
+        insert into public.audit(actor,actor_id,action)
+        values(me.name,me.id,'اعتماد/رفض يومية معدة: '||(item->>'approval_status'));
+      elsif me.role <> 'owner' then
+        raise exception 'log edit forbidden';
+      end if;
+    end if;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{logs,deletes}','[]'::jsonb)) loop
+    if me.role <> 'owner' then raise exception 'forbidden delete'; end if;
+    delete from public.logs where id=del_id;
+    insert into public.audit(actor,actor_id,action) values(me.name,me.id,'حذف يومية معدة');
+  end loop;
+
+  -- شغل السواقين: التسجيل من مراقب موقعه فقط، والاعتماد كالمعدات
+  for item in select * from jsonb_array_elements(coalesce(p_changes#>'{driver_logs,upserts}','[]'::jsonb)) loop
+    select * into existing_dl from public.driver_logs where id=item->>'id';
+    if existing_dl.id is null then
+      if me.role <> 'supervisor' then raise exception 'only site supervisor logs driver work'; end if;
+      if item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
+      insert into public.driver_logs(id,driver_id,vehicle_id,site_id,work_date,trips,hours,notes,created_by,approval_status)
+      select item->>'id',d.id,d.vehicle_id,me.site_id,(item->>'work_date')::date,
+        coalesce((item->>'trips')::numeric,0),coalesce((item->>'hours')::numeric,0),
+        coalesce(item->>'notes',''),me.id,'pending'
+      from public.drivers d where d.id=item->>'driver_id';
+      if not found then raise exception 'driver not found'; end if;
+      insert into public.audit(actor,actor_id,action) values(me.name,me.id,'تسجيل شغل سواق');
+    else
+      if item->>'approval_status' is distinct from existing_dl.approval_status then
+        if not (me.role='owner' or ('approvals'=any(me.permissions) and existing_dl.created_by<>me.id)) then
+          raise exception 'forbidden approval';
+        end if;
+        update public.driver_logs set approval_status=item->>'approval_status' where id=existing_dl.id;
+        insert into public.audit(actor,actor_id,action)
+        values(me.name,me.id,'اعتماد/رفض شغل سواق: '||(item->>'approval_status'));
+      elsif me.role <> 'owner' then
+        raise exception 'driver log edit forbidden';
+      end if;
+    end if;
+  end loop;
+  for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{driver_logs,deletes}','[]'::jsonb)) loop
+    if me.role <> 'owner' then raise exception 'forbidden delete'; end if;
+    delete from public.driver_logs where id=del_id;
+    insert into public.audit(actor,actor_id,action) values(me.name,me.id,'حذف شغل سواق');
+  end loop;
+end $$;
+
+revoke all on all tables in schema public from anon, authenticated;
+revoke all on function public.my_profile() from public, anon;
+revoke all on function public.has_perm(text) from public, anon;
+revoke all on function public.get_state() from public, anon;
+revoke all on function public.set_logo(text,jsonb) from public, anon;
+revoke all on function public.apply_changes(jsonb) from public, anon;
+grant execute on function public.get_state() to authenticated;
+grant execute on function public.set_logo(text,jsonb) to authenticated;
+grant execute on function public.apply_changes(jsonb) to authenticated;
+
+-- ===== إنشاء حساب صاحب الشركة (مرة واحدة، بعد إنشاء مستخدم Auth من اللوحة) =====
+-- 1) Authentication > Users > Add user:
+--    Email: id<رقم-هوية-صاحب-الشركة>@equipment.atharaltamayoz.sa
+--    Password: الرقم السري (6–8 أرقام) + Auto Confirm
+-- 2) شغّل السطر التالي بعد استبدال الاسم ورقم الهوية (لا ترسلهما في الشات):
+-- insert into public.profiles(id,name,role,national_id)
+-- select id,'اسم صاحب الشركة','owner','1XXXXXXXXX' from auth.users
+-- where email='id1XXXXXXXXX@equipment.atharaltamayoz.sa';

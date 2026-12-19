@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a1420"><title>معدات أثر التميز</title>
+<link rel="stylesheet" href="styles.css">
+<script src="report-export.js"></script>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="manifest" href="manifest.webmanifest"></head>
+<body class="login-mode">
+<header><div class="header-brand"><img id="headerLogo" class="brand-logo hidden" alt=""><div><h1 data-i18n="company">شركة أثر التميز للمقاولات</h1><div class="sub" id="headerUser"></div></div></div>
+<div class="row" style="flex:0 0 auto"><button id="langBtn" class="ghost">English</button><button id="logout" class="ghost hidden" data-i18n="logout">خروج</button></div></header>
+<main>
+<section class="card demo-banner" id="demoBanner"><div class="login-hero"><div class="logo"><span id="loginLogoFallback">⚙</span><img id="loginLogoImg" class="hidden" alt=""></div></div>
+<div class="company-name" data-i18n="company">شركة أثر التميز للمقاولات</div>
+<div class="company-sub" data-i18n="loginSub">نظام المعدات — ادخل برقم الهوية والرقم السري</div>
+<p>نظام المعدات أونلاين — كل حساب يشوف اللي يخصه بس.</p></section>
+
+<section id="loginView" class="card">
+<label><span data-i18n="nationalId">رقم الهوية / الإقامة</span><input id="nationalId" inputmode="numeric" maxlength="10" placeholder="1xxxxxxxxx"></label>
+<label><span data-i18n="pin">الرقم السري</span><input id="password" type="password" inputmode="numeric" maxlength="8" placeholder="••••••"></label>
+<button id="loginBtn" style="width:100%" data-i18n="login">تسجيل الدخول</button><p id="loginMsg" class="msg"></p>
+
+</section>
+
+<div id="appView" class="hidden">
+<section id="tab-home" class="tabpage">
+ <div class="card clock-card"><div class="clock" id="clock">--:--</div><div class="date" id="todayLine"></div></div>
+ <div class="card"><h2 data-i18n="home">الرئيسية</h2><div class="stats">
+  <div class="stat"><b id="stEquipment">0</b><span data-i18n="equipmentCount">المعدات</span></div>
+  <div class="stat"><b id="stPending">0</b><span data-i18n="pendingLogs">يوميات بانتظار الاعتماد</span></div>
+  <div class="stat"><b id="stIdle">0</b><span data-i18n="idleWeek">ساعات خمول الأسبوع</span></div>
+  <div class="stat gold" id="stTotalWrap"><b id="stTotal">—</b><span data-i18n="weekTotal">إجمالي الأسبوع المعتمد</span></div>
+ </div><div class="quick simple-actions">
+  <button class="navy" data-goto="logs">＋ تسجيل يومية</button>
+  <button class="secondary" data-goto="owners">المعدات</button>
+  <button class="secondary" data-goto="report">التقرير</button>
+ </div></div>
+ <div class="card hidden" id="contractorWeekCard"><h2 data-i18n="myWeekLogs">يوميات معداتي هذا الأسبوع</h2>
+  <p class="muted" data-i18n="myWeekLogsHint">يوميات معداتك أنت فقط في حسابك الخاص.</p>
+  <div class="row"><button class="secondary" id="contractorPrevWeek" aria-label="previous week">‹</button><button class="secondary" id="contractorThisWeek" data-i18n="thisWeek">هذا الأسبوع</button><button class="secondary" id="contractorNextWeek" aria-label="next week">›</button></div>
+  <p class="muted" id="contractorWeekLine"></p><div id="contractorWeekLogs" class="list"></div>
+  <div class="owner-total-box"><span data-i18n="myWeekTotal">إجمالي يومياتي المعتمدة هذا الأسبوع</span><strong id="contractorWeekTotal">—</strong><small id="contractorWeekMeta"></small></div></div>
+ <div class="card"><h2 data-i18n="exceptions">استثناءات تحتاج مراجعة</h2><div id="exceptions" class="list"></div></div>
+</section>
+
+<section id="tab-owners" class="tabpage hidden">
+ <div class="subnav no-print"><button data-scroll="ownersCard" data-i18n="owners">أصحاب المعدات</button><button data-scroll="addOwnerCard" data-i18n="addOwner">إضافة صاحب</button><button data-scroll="addEqCard" data-i18n="addEquipment">إضافة معدة</button></div>
+ <div class="card" id="ownersCard"><h2 data-i18n="ownersEquipment">أصحاب المعدات ومعداتهم</h2>
+ <input type="search" id="eqSearch" data-i18n-ph="searchEq" placeholder="ابحث عن معدة أو صاحب…"><div id="ownersList" class="list"></div></div>
+ <div class="card" id="addOwnerCard"><h2 data-i18n="addOwner">إضافة صاحب معدة</h2>
+ <label><span data-i18n="ownerName">اسم الصاحب</span><input id="newOwnerName"></label>
+ <label><span data-i18n="accountType">نوع الحساب</span><select id="newOwnerSeparate"><option value="0" data-i18n="mainAccount">رئيسي</option><option value="1" data-i18n="separateAccount">منفصل</option></select></label>
+ <button id="addOwnerBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="ownerMsg"></p></div>
+ <div class="card" id="addEqCard"><h2 data-i18n="addEquipment">إضافة معدة</h2>
+ <label><span data-i18n="owner">الصاحب</span><select id="newEqOwner"></select></label>
+ <label><span data-i18n="equipmentName">اسم المعدة</span><input id="newEqName" list="eqPresets"><datalist id="eqPresets"></datalist></label>
+ <label><span data-i18n="dailyRate">سعر اليوم (ر.س)</span><input id="newEqRate" type="number" min="0" step="any"></label>
+ <button id="addEqBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="eqMsg"></p></div>
+</section>
+
+<section id="tab-logs" class="tabpage hidden">
+ <div class="subnav no-print"><button data-scroll="logFormCard" data-i18n="addLog">تسجيل يومية</button><button data-scroll="logsCard" data-i18n="logs">اليوميات</button></div>
+ <div class="card" id="logFormCard"><h2 data-i18n="addLog">تسجيل يومية معدة</h2>
+ <p class="muted" data-i18n="logHint">التسجيل على مراقب/مشرف الموقع في موقعه. اليوم = 8 ساعات، والساعات الجزئية كسور يوم. اليومية الجديدة بانتظار الاعتماد ولا تدخل التقرير قبل اعتمادها.</p>
+ <label><span data-i18n="equipment">المعدة</span><select id="logEquipment"></select></label>
+ <label><span data-i18n="site">موقع العمل</span><select id="logSite"></select></label>
+ <label><span data-i18n="date">التاريخ</span><input id="logDate" type="date"></label>
+ <div id="lateReasonWrap" class="hidden"><p class="muted" data-i18n="lateLogHint">يومية منسية بتاريخ سابق: اكتب سبب التأخير، وستبقى بانتظار الاعتماد ولا تدخل التقرير قبل اعتمادها.</p>
+ <label><span data-i18n="lateReason">سبب التأخير</span><input id="logLateReason" placeholder="سبب نسيان/تأخير التسجيل"></label></div>
+ <label><span data-i18n="workHours">ساعات التشغيل</span><input id="logHours" type="number" min="0" max="24" step="0.5"></label>
+ <div class="caps" id="hourCaps"></div>
+ 
+ <button id="addLogBtn" style="width:100%" data-i18n="saveLog">حفظ اليومية</button><p class="msg" id="logMsg"></p></div>
+ <div class="card" id="logsCard"><h2 data-i18n="logs">يوميات المعدات</h2><div id="logsList" class="list"></div></div>
+</section>
+
+<section id="tab-report" class="tabpage hidden">
+ <div class="card" id="reportCard">
+  <div class="no-print"><h2 data-i18n="weeklyReport">التقرير النهائي</h2>
+  <label><span data-i18n="reportPeriod">فترة التقرير</span></label>
+  <div class="caps" id="periodCaps">
+   <button type="button" class="secondary" data-period="day" data-i18n="periodDay">اليوم</button>
+   <button type="button" class="secondary picked" data-period="week" data-i18n="periodWeek">الأسبوع</button>
+   <button type="button" class="secondary" data-period="month" data-i18n="periodMonth">الشهر</button>
+   <button type="button" class="secondary" data-period="custom" data-i18n="periodCustom">فترة مخصصة</button>
+  </div>
+  <div class="row hidden" id="customRange">
+   <label><span data-i18n="fromDate">من تاريخ</span><input id="reportFrom" type="date"></label>
+   <label><span data-i18n="toDate">إلى تاريخ</span><input id="reportTo" type="date"></label>
+  </div>
+  <div class="row"><button class="secondary" id="prevWeek" aria-label="previous">‹</button><button class="secondary" id="thisWeek" data-i18n="currentPeriod">الفترة الحالية</button><button class="secondary" id="nextWeek" aria-label="next">›</button></div>
+  <p class="muted" id="periodLine"></p>
+  <p class="muted" data-i18n="reportHint">الطباعة وPDF وExcel للتقرير النهائي فقط: كل صاحب حسابه لوحده، الرئيسي والمنفصل، والإجمالي العام في الآخر. المعتمد فقط يدخل التقرير.</p></div>
+  <div class="print-area" id="reportArea"></div>
+  <div class="export-row no-print">
+   <button class="navy" id="exportXlsx">Excel</button>
+   <button class="secondary" id="exportPdf">PDF</button>
+   <button class="secondary" id="printReport" data-i18n="print">طباعة</button>
+   <button class="secondary" id="copySummary" data-i18n="copySummary">نسخ الملخص</button>
+  </div><p class="msg" id="reportMsg"></p>
+ </div>
+</section>
+
+<section id="tab-drivers" class="tabpage hidden">
+ <div class="subnav no-print"><button data-scroll="driversCard" data-i18n="drivers">سواقين الشركة</button><button data-scroll="drvLogCard" data-i18n="logDriverWork">تسجيل شغل سواق</button><button data-scroll="violationsCard" data-i18n="violations">المخالفات</button><button data-scroll="drvReportCard" data-i18n="driversReport">تقرير السواقين</button></div>
+ <div class="card" id="driversCard"><h2 data-i18n="driversTitle">سواقين ومعدات الشركة</h2>
+ <p class="muted" data-i18n="driversHint">كل سواق مرتبط بسيارته أو معدته، وشغله يتسجل بعدد الردود أو الساعات من مراقب الموقع، والمخالفة بخطأ السواق تتخصم من راتبه.</p>
+ <div id="driversList" class="list"></div></div>
+ <div class="card" id="addVehicleCard"><h2 data-i18n="addVehicle">إضافة سيارة / معدة شركة</h2>
+ <label><span data-i18n="vehicleName">اسم السيارة / المعدة</span><input id="newVehicleName"></label>
+ <div class="row"><label><span data-i18n="plate">رقم اللوحة / الكود</span><input id="newVehiclePlate"></label>
+ <label><span data-i18n="vehicleType">النوع</span><select id="newVehicleType"><option value="vehicle" data-i18n="typeVehicle">سيارة</option><option value="equipment" data-i18n="typeEquipment">معدة</option></select></label></div>
+ <button id="addVehicleBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="vehicleMsg"></p></div>
+ <div class="card" id="addDriverCard"><h2 data-i18n="addDriver">إضافة سواق</h2>
+ <label><span data-i18n="driverName">اسم السواق</span><input id="newDriverName"></label>
+ <label><span data-i18n="vehicle">السيارة / المعدة</span><select id="newDriverVehicle"></select></label>
+ <label><span data-i18n="salary">الراتب الأساسي (ر.س)</span><input id="newDriverSalary" type="number" min="0" step="any"></label>
+ <button id="addDriverBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="driverMsg"></p></div>
+ <div class="card" id="drvLogCard"><h2 data-i18n="logDriverWork">تسجيل شغل سواق</h2>
+ <p class="muted" data-i18n="drvLogHint">التسجيل من مراقب الموقع في موقعه فقط، بعدد الردود أو الساعات حسب نوع الشغل. التسجيل الجديد بانتظار الاعتماد ولا يدخل التقرير قبل اعتماده.</p>
+ <label><span data-i18n="driver">السواق</span><select id="drvLogDriver"></select></label>
+ <label><span data-i18n="site">موقع العمل</span><select id="drvLogSite"></select></label>
+ <label><span data-i18n="date">التاريخ</span><input id="drvLogDate" type="date"></label>
+ <div class="row"><label><span data-i18n="trips">عدد الردود</span><input id="drvLogTrips" type="number" min="0" step="1"></label>
+ <label><span data-i18n="workHours">ساعات التشغيل</span><input id="drvLogHours" type="number" min="0" max="24" step="0.5"></label></div>
+ <div class="caps" id="tripCaps"></div>
+ <label><span data-i18n="notes">ملاحظات</span><input id="drvLogNotes"></label>
+ <button id="addDrvLogBtn" style="width:100%" data-i18n="saveDriverWork">حفظ الشغل</button><p class="msg" id="drvLogMsg"></p></div>
+ <div class="card" id="drvLogsCard"><h2 data-i18n="driverLogs">شغل السواقين</h2><div id="drvLogsList" class="list"></div></div>
+ <div class="card" id="violationsCard"><h2 data-i18n="violations">مخالفات السواقين</h2>
+ <p class="muted" data-i18n="violationsHint">المخالفة بخطأ السواق تتخصم من راتبه وتظهر في التقرير، واللي مش بخطأه تتحملها الشركة ولا تتخصم منه.</p>
+ <div id="violationForm">
+ <label><span data-i18n="driver">السواق</span><select id="vioDriver"></select></label>
+ <div class="row"><label><span data-i18n="violationType">نوع المخالفة</span><select id="vioType">
+  <option value="speed" data-i18n="vSpeed">سرعة</option><option value="signal" data-i18n="vSignal">قطع إشارة</option>
+  <option value="parking" data-i18n="vParking">وقوف خاطئ</option><option value="belt" data-i18n="vBelt">حزام</option>
+  <option value="phone" data-i18n="vPhone">جوال</option><option value="overload" data-i18n="vOverload">حمولة زائدة</option>
+  <option value="other" data-i18n="vOther">أخرى</option></select></label>
+ <label><span data-i18n="violationAmount">قيمة المخالفة (ر.س)</span><input id="vioAmount" type="number" min="0" step="any"></label></div>
+ <div class="row"><label><span data-i18n="date">التاريخ</span><input id="vioDate" type="date"></label>
+ <label><span data-i18n="driverFaultLabel">المسؤولية</span><select id="vioFault"><option value="1" data-i18n="driverFault">بخطأ السواق — تتخصم عليه</option><option value="0" data-i18n="notDriverFault">مش بخطأه — تتحملها الشركة</option></select></label></div>
+ <label><span data-i18n="notes">ملاحظات</span><input id="vioNotes"></label>
+ <button id="addVioBtn" style="width:100%" data-i18n="addViolation">تسجيل مخالفة</button><p class="msg" id="vioMsg"></p></div>
+ <div id="violationsList" class="list"></div></div>
+ <div class="card" id="drvReportCard">
+  <div class="no-print"><h2 data-i18n="driversReport">تقرير سواقين الشركة النهائي</h2>
+  <label><span data-i18n="reportPeriod">فترة التقرير (الافتراضي أسبوعي)</span></label>
+  <div class="caps" id="drvPeriodCaps">
+   <button type="button" class="secondary" data-dperiod="day" data-i18n="periodDay">اليوم</button>
+   <button type="button" class="secondary picked" data-dperiod="week" data-i18n="periodWeek">الأسبوع</button>
+   <button type="button" class="secondary" data-dperiod="month" data-i18n="periodMonth">الشهر</button>
+   <button type="button" class="secondary" data-dperiod="custom" data-i18n="periodCustom">فترة مخصصة</button>
+  </div>
+  <div class="row hidden" id="drvCustomRange">
+   <label><span data-i18n="fromDate">من تاريخ</span><input id="drvReportFrom" type="date"></label>
+   <label><span data-i18n="toDate">إلى تاريخ</span><input id="drvReportTo" type="date"></label>
+  </div>
+  <div class="row"><button class="secondary" id="drvPrev" aria-label="previous">‹</button><button class="secondary" id="drvCurrent" data-i18n="currentPeriod">الفترة الحالية</button><button class="secondary" id="drvNext" aria-label="next">›</button></div>
+  <p class="muted" id="drvPeriodLine"></p>
+  <p class="muted" data-i18n="driversReportHint">الطباعة وPDF وExcel للتقرير النهائي فقط على ورقة A4: ردود وساعات كل سواق، والمخالفات المخصومة، والراتب والصافي. الشغل المعتمد فقط يدخل التقرير.</p></div>
+  <div class="print-area" id="drvReportArea"></div>
+  <div class="export-row no-print">
+   <button class="navy" id="drvExportXlsx">Excel</button>
+   <button class="secondary" id="drvExportPdf">PDF</button>
+   <button class="secondary" id="drvPrint" data-i18n="print">طباعة</button>
+   <button class="secondary" id="drvCopy" data-i18n="copySummary">نسخ الملخص</button>
+  </div><p class="msg" id="drvReportMsg"></p>
+ </div>
+</section>
+
+<section id="tab-approvals" class="tabpage hidden">
+ <div class="card"><h2 data-i18n="approvals">اعتماد اليوميات</h2><div id="approvalsList" class="list"></div></div>
+ <div class="card"><h2 data-i18n="audit">سجل التدقيق</h2><div id="auditList" class="list"></div></div>
+</section>
+
+<section id="tab-account" class="tabpage hidden">
+ <div class="card"><h2 data-i18n="myAccount">حسابي</h2><div id="accountInfo" class="list"></div></div>
+ <div class="card" id="logoCard"><h2 data-i18n="companyLogo">شعار الشركة</h2>
+ <p class="muted" data-i18n="logoHint">ارفع شعار الشركة مرة واحدة، وسيظهر في البرنامج ويُطبع في التقرير النهائي A4 وPDF وExcel. صاحب الشركة فقط يرفعه أو يزيله.</p>
+ <div class="logo-preview-wrap"><img id="logoPreview" class="logo-preview hidden" alt=""><div id="logoEmpty" class="logo-empty">⚙</div></div>
+ <label class="file-label"><span data-i18n="uploadLogo">رفع / تغيير الشعار</span><input id="logoFile" type="file" accept="image/*"></label>
+ <div class="export-row"><button class="secondary hidden" id="removeLogoBtn" data-i18n="removeLogo">إزالة الشعار</button></div>
+ <p class="msg" id="logoMsg"></p></div>
+ <div class="card" id="adminCard"><h2>إدارة الحسابات ومواقع العمل</h2>
+<p class="muted">صاحب الشركة فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. الرقم السري المؤقت يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
+<label><span>الاسم</span><input id="newUserName"></label>
+<label><span>رقم الهوية / الإقامة</span><input id="newUserNationalId" inputmode="numeric" maxlength="10"></label>
+<label><span>رقم سري مؤقت (6–8 أرقام)</span><input id="newUserPin" type="password" inputmode="numeric" maxlength="8"></label>
+<label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="contractor">صاحب معدات / مقاول</option></select></label>
+<label><span>موقع العمل (للمراقب)</span><select id="newUserSite"></select></label>
+<label><span>صاحب المعدات (للمقاول)</span><select id="newUserOwner"></select></label>
+<button id="createUserBtn" style="width:100%">إنشاء الحساب</button><p class="msg" id="createUserMsg"></p>
+<hr><label><span>إضافة موقع عمل</span><input id="newSiteName" placeholder="اسم الموقع"></label>
+<button id="addSiteBtn" class="secondary" style="width:100%">إضافة الموقع</button><p class="msg" id="siteMsg"></p>
+<hr><label><span>إعادة تعيين رقم سري لحساب</span><select id="resetPinUser"></select></label>
+<label><span>الرقم السري الجديد المؤقت</span><input id="resetPinValue" type="password" inputmode="numeric" maxlength="8"></label>
+<button id="resetPinBtn" class="secondary" style="width:100%">إعادة التعيين</button><p class="msg" id="resetPinMsg"></p></div>
+<div class="card" id="permCard"><h2 data-i18n="permissions">صلاحيات يمنحها صاحب الشركة</h2>
+ <p class="muted" data-i18n="permHint">كل الأقسام مخفية عن أي موظف افتراضيًا، حتى المحاسب والموارد البشرية. صاحب الشركة وحده يمنح الصلاحية، فيظهر القسم الممنوح فقط.</p>
+ <label><span data-i18n="account">الحساب</span><select id="permUser"></select></label>
+ <div id="permChecks" class="list"></div>
+ <button id="savePermBtn" style="width:100%" data-i18n="savePermissions">حفظ الصلاحيات</button><p class="msg" id="permMsg"></p></div>
+ <div class="card"><h2 data-i18n="backup">نسخة احتياطية وتصدير</h2>
+ <div class="export-row"><button class="secondary" id="backupBtn">JSON</button></div></div>
+</section>
+</div>
+</main>
+<nav class="tabs hidden" id="tabs"></nav>
+<script src="app.js"></script>
+</body></html>
