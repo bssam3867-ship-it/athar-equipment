@@ -10,7 +10,7 @@ const today=new Date(), sat=satOf(today), wd=n=>iso(addDays(sat,Math.min(n,6)));
 let seq=2000; const nid=p=>p+'-'+(++seq);
 const PRESETS={'بوكلين':750,'رافعة JCB':650,'شيول':640,'رصاصة صغيرة':360,'بوبكات':360,'كمبروسر مياه':600,'سطحة ونش':650,'قلاب سكس':600,'جريدر':900,'كرين 25 طن':450};
 const SECTIONS=['owners','projects','logs','report','statement','drivers','approvals','late_logs'];
-let DB={users:[],sites:[],owners:[],equipment:[],logs:[],vehicles:[],drivers:[],driverLogs:[],violations:[],audit:[]};
+let DB={users:[],sites:[],owners:[],equipment:[],logs:[],vehicles:[],drivers:[],driverLogs:[],violations:[],weeklyEntries:[],weeklyReports:[],audit:[]};
 let companyLogo='',companyLogoDims=null,gravelTripPriceDefault=120,soilTripPriceDefault=90,snapshotTripPrices='120|90';
 function applyLogo(){
  const has=!!companyLogo;
@@ -23,12 +23,12 @@ function applyLogo(){
 const cfg=window.APP_CONFIG||{};
 const sb=(window.supabase&&cfg.SUPABASE_URL&&!cfg.SUPABASE_URL.includes('YOUR-'))?window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY):null;
 let snapshot=null, snapshotLogo='', saveTimer=null, saving=false;
-const COLLECTIONS=[['sites','sites'],['owners','owners'],['equipment','equipment'],['logs','logs'],['vehicles','vehicles'],['drivers','drivers'],['driverLogs','driver_logs'],['violations','violations']];
+const COLLECTIONS=[['sites','sites'],['owners','owners'],['equipment','equipment'],['logs','logs'],['vehicles','vehicles'],['drivers','drivers'],['driverLogs','driver_logs'],['violations','violations'],['weeklyReports','weekly_reports']];
 function clone(x){return JSON.parse(JSON.stringify(x));}
 async function loadState(){
  const {data,error}=await sb.rpc('get_state');
  if(error)throw error;
- DB={users:data.users||[],sites:data.sites||[],owners:data.owners||[],equipment:data.equipment||[],logs:data.logs||[],vehicles:data.vehicles||[],drivers:data.drivers||[],driverLogs:data.driver_logs||[],violations:data.violations||[],audit:data.audit||[]};
+ DB={users:data.users||[],sites:data.sites||[],owners:data.owners||[],equipment:data.equipment||[],logs:data.logs||[],vehicles:data.vehicles||[],drivers:data.drivers||[],driverLogs:data.driver_logs||[],violations:data.violations||[],weeklyEntries:data.weekly_entries||[],weeklyReports:data.weekly_reports||[],audit:data.audit||[]};
  companyLogo=data.logo||'';companyLogoDims=data.logo_dims||null;gravelTripPriceDefault=Number(data.gravel_trip_price??120);soilTripPriceDefault=Number(data.soil_trip_price??90);snapshotTripPrices=gravelTripPriceDefault+'|'+soilTripPriceDefault;
  snapshot=clone(DB);snapshotLogo=companyLogo;
  return data.me;
@@ -98,6 +98,11 @@ function canSeeMoney(){if(!me||me.role==='supervisor')return false;return isOwne
 function eqOwnership(e){return e?.ownership_type||(ownerById(e?.owner_id)?.name==='الشركة'?'company':'rented');}
 function materialSupplier(l,e=eqById(l?.equipment_id)){const id=l?.material_supplier_id||e?.owner_id||'';return{id,name:l?.material_supplier_name||ownerById(id)?.name||'—'};}
 function materialTransporter(l,e=eqById(l?.equipment_id)){const type=l?.material_transporter_type==='other'?'other':'equipment_owner';if(type==='equipment_owner'){const id=e?.owner_id||'';return{type,id,name:ownerById(id)?.name||'صاحب المعدات'};}const id=l?.material_transporter_id||'';return{type,id,name:l?.material_transporter_name||ownerById(id)?.name||'غيره'};}
+const DEFAULT_PAYMENT_TERMS='أسبوعي';
+function paymentTerms(x){const o=typeof x==='string'?ownerById(x):x;return String(o?.payment_terms||'').trim()||DEFAULT_PAYMENT_TERMS;}
+function supplierOwnerId(l,e=eqById(l?.equipment_id)){if(l?.material_supplier_id)return l.material_supplier_id;return l?.material_supplier_name?'':(e?.owner_id||'');}
+function transporterOwnerId(l,e=eqById(l?.equipment_id)){if((l?.material_transporter_type||'equipment_owner')!=='other')return e?.owner_id||'';return l?.material_transporter_id||'';}
+function overtimeRateFor(dailyRate){return Math.max(0,Number(dailyRate||0))/8;}
 function logCalc(l,e=eqById(l.equipment_id)){
  const daily=Number(l.daily_rate??e?.daily_rate??0);
  const gravelTrips=Number(l.gravel_trips||0),soilTrips=Number(l.soil_trips||0);
@@ -113,17 +118,50 @@ function logCalc(l,e=eqById(l.equipment_id)){
  const externalMaterialAmount=supplier.id&&supplier.id===ownerId?0:materialAmount;
  const externalTransportAmount=transporter.type==='equipment_owner'||(transporter.id&&transporter.id===ownerId)?0:transportAmount;
  const trip={tripAmount,gravelTrips,soilTrips,gravelPrice,soilPrice,gravelMaterialPrice,soilMaterialPrice,gravelTransportPrice,soilTransportPrice,materialAmount,transportAmount,ownerTripAmount,externalMaterialAmount,externalTransportAmount,supplier,transporter};
- if(l.calc_mode!=='spec'){const gross=(Number(l.hours||0)/8)*daily;return{gross,...trip,net:gross+ownerTripAmount,totalCost:gross+tripAmount,regular:Number(l.hours||0),overtime:0,downtime:Number(l.idle_hours||0),rate:daily};}
- const billing=l.billing_unit||e?.billing_unit||'day',rate=Number(l.unit_rate??e?.unit_rate??daily),otRate=Number(l.overtime_rate??e?.overtime_rate??rate);
+ if(l.calc_mode!=='spec'){const overtime=Number(l.overtime_hours||0),otRate=overtimeRateFor(daily),gross=(Number(l.hours||0)/8)*daily+overtime*otRate;return{gross,...trip,net:gross+ownerTripAmount,totalCost:gross+tripAmount,regular:Number(l.hours||0),overtime,overtimeRate:otRate,overtimeAmount:overtime*otRate,downtime:Number(l.idle_hours||0),rate:daily};}
+ const billing=l.billing_unit||e?.billing_unit||'day',rate=Number(l.unit_rate??e?.unit_rate??daily),otRate=overtimeRateFor(daily);
  const regular=Number(l.regular_hours??l.hours??0),overtime=Number(l.overtime_hours||0),downtime=Number(l.downtime_hours??l.idle_hours??0);
  const gross=(billing==='hour'?regular*rate:billing==='month'?rate/30:rate)+overtime*otRate;
- return{gross,...trip,net:gross+ownerTripAmount,totalCost:gross+tripAmount,regular,overtime,downtime,rate};}
+ return{gross,...trip,net:gross+ownerTripAmount,totalCost:gross+tripAmount,regular,overtime,overtimeRate:otRate,overtimeAmount:overtime*otRate,downtime,rate};}
 function materialAccountRows(logs){
  const suppliers=new Map(),transporters=new Map();
  (logs||[]).forEach(l=>{const e=eqById(l.equipment_id),c=logCalc(l,e);if(!c.gravelTrips&&!c.soilTrips)return;
-  const sk=(c.supplier.id||'')+'\u0000'+c.supplier.name;const sup=suppliers.get(sk)||{id:c.supplier.id,name:c.supplier.name,gravel:0,soil:0,materialAmount:0,logs:0};sup.gravel+=c.gravelTrips;sup.soil+=c.soilTrips;sup.materialAmount+=c.materialAmount;sup.logs++;suppliers.set(sk,sup);
-  const tk=c.transporter.type+'\u0000'+(c.transporter.id||'')+'\u0000'+c.transporter.name;const tr=transporters.get(tk)||{type:c.transporter.type,id:c.transporter.id,name:c.transporter.name,gravel:0,soil:0,transportAmount:0,logs:0};tr.gravel+=c.gravelTrips;tr.soil+=c.soilTrips;tr.transportAmount+=c.transportAmount;tr.logs++;transporters.set(tk,tr);});
+  const sk=(c.supplier.id||'')+'\u0000'+c.supplier.name;const sup=suppliers.get(sk)||{id:c.supplier.id,name:c.supplier.name,payment_terms:paymentTerms(c.supplier.id),gravel:0,soil:0,materialAmount:0,logs:0};sup.gravel+=c.gravelTrips;sup.soil+=c.soilTrips;sup.materialAmount+=c.materialAmount;sup.logs++;suppliers.set(sk,sup);
+  const tk=c.transporter.type+'\u0000'+(c.transporter.id||'')+'\u0000'+c.transporter.name;const tr=transporters.get(tk)||{type:c.transporter.type,id:c.transporter.id,name:c.transporter.name,payment_terms:paymentTerms(c.transporter.id),gravel:0,soil:0,transportAmount:0,logs:0};tr.gravel+=c.gravelTrips;tr.soil+=c.soilTrips;tr.transportAmount+=c.transportAmount;tr.logs++;transporters.set(tk,tr);});
  return{materialAccounts:[...suppliers.values()],transportAccounts:[...transporters.values()]};}
+
+function weeklyEntryStatus(x){return iso(new Date())>x.week_end?'مستحق':'جارٍ';}
+function computeWeeklyEntry(owner,weekStartIso){
+ const from=weekStartIso,to=iso(addDays(new Date(weekStartIso+'T12:00:00'),6));
+ let equipmentAmount=0,materialAmount=0,transportAmount=0,gravel=0,soil=0,hours=0;const logIds=new Set();
+ DB.logs.filter(l=>l.approval_status==='approved'&&l.work_date>=from&&l.work_date<=to).forEach(l=>{
+  const e=eqById(l.equipment_id),c=logCalc(l,e);let contributes=false;
+  if(e?.owner_id===owner.id){equipmentAmount+=c.gross;hours+=Number(l.hours||0);contributes=true;}
+  if(supplierOwnerId(l,e)===owner.id){materialAmount+=c.materialAmount;contributes=true;}
+  if(transporterOwnerId(l,e)===owner.id){transportAmount+=c.transportAmount;contributes=true;}
+  if(contributes){logIds.add(l.id);gravel+=c.gravelTrips;soil+=c.soilTrips;}
+ });
+ const subtotal=equipmentAmount+materialAmount+transportAmount,vat=subtotal*.15;
+ return {id:'weekly-'+owner.id+'-'+from,entry_no:'WK-'+from.replaceAll('-','')+'-'+owner.id,owner_id:owner.id,supplier_name:owner.name,week_start:from,week_end:to,payment_terms:paymentTerms(owner),equipment_amount:equipmentAmount,material_amount:materialAmount,transport_amount:transportAmount,subtotal,vat_amount:vat,total_amount:subtotal+vat,logs_count:logIds.size,gravel_trips:gravel,soil_trips:soil,hours};
+}
+function normalizeWeeklyEntry(x){const o=ownerById(x.owner_id);return {...x,supplier_name:x.supplier_name||o?.name||'',payment_terms:String(x.payment_terms||'').trim()||paymentTerms(o),equipment_amount:Number(x.equipment_amount||0),material_amount:Number(x.material_amount||0),transport_amount:Number(x.transport_amount||0),subtotal:Number(x.subtotal||0),vat_amount:Number(x.vat_amount||0),total_amount:Number(x.total_amount||0),logs_count:Number(x.logs_count||0),gravel_trips:Number(x.gravel_trips||0),soil_trips:Number(x.soil_trips||0),hours:Number(x.hours||0)};}
+function weeklyEntriesInRange(range,ownerId=''){
+ const owners=visibleOwners().filter(o=>!ownerId||o.id===ownerId);
+ const overlaps=x=>x.week_start<=range.to&&x.week_end>=range.from;
+ let rows=(DB.weeklyEntries||[]).map(normalizeWeeklyEntry).filter(x=>overlaps(x)&&owners.some(o=>o.id===x.owner_id));
+ if(!rows.length){
+  const weeks=new Set();let d=satOf(new Date(range.from+'T12:00:00'));const end=new Date(range.to+'T12:00:00');
+  while(d<=end){weeks.add(iso(d));d=addDays(d,7);}
+  rows=owners.flatMap(o=>[...weeks].map(w=>computeWeeklyEntry(o,w)));
+ }
+ return rows.sort((a,b)=>a.week_start.localeCompare(b.week_start)||a.supplier_name.localeCompare(b.supplier_name));
+}
+function weeklyEntriesHTML(range,ownerId='',onlyActive=true){
+ let rows=weeklyEntriesInRange(range,ownerId);if(onlyActive)rows=rows.filter(x=>x.logs_count>0||x.subtotal!==0);
+ if(!rows.length)return '';
+ return `<div class="section-head">القيود الأسبوعية التلقائية لمستخلصات الموردين / أصحاب المعدات</div><div class="table-wrap"><table class="report"><tr><th>المورد / صاحب المعدة</th><th>الأسبوع</th><th>شروط الدفع</th><th>يوميات</th><th>معدات</th><th>مواد</th><th>نقل</th><th>قبل الضريبة</th><th>ضريبة 15%</th><th>الإجمالي (${t('sar')})</th><th>الحالة</th></tr>${rows.map(x=>`<tr><td>${esc(x.supplier_name)}</td><td>${esc(x.week_start)} ← ${esc(x.week_end)}</td><td>${esc(x.payment_terms)}</td><td>${money(x.logs_count)}</td><td>${money(x.equipment_amount)}</td><td>${money(x.material_amount)}</td><td>${money(x.transport_amount)}</td><td>${money(x.subtotal)}</td><td>${money(x.vat_amount)}</td><td>${money(x.total_amount)}</td><td>${weeklyEntryStatus(x)}</td></tr>`).join('')}<tr class="subtotal"><td colspan="3">إجمالي القيود الأسبوعية</td><td>${money(rows.reduce((a,x)=>a+x.logs_count,0))}</td><td>${money(rows.reduce((a,x)=>a+x.equipment_amount,0))}</td><td>${money(rows.reduce((a,x)=>a+x.material_amount,0))}</td><td>${money(rows.reduce((a,x)=>a+x.transport_amount,0))}</td><td>${money(rows.reduce((a,x)=>a+x.subtotal,0))}</td><td>${money(rows.reduce((a,x)=>a+x.vat_amount,0))}</td><td>${money(rows.reduce((a,x)=>a+x.total_amount,0))}</td><td></td></tr></table></div>`;
+}
+function weeklyEntryText(x){return 'قيد أسبوعي تلقائي — '+x.supplier_name+' — '+x.week_start+' ← '+x.week_end+' — شروط الدفع: '+x.payment_terms+' — معدات '+money(x.equipment_amount)+' · مواد '+money(x.material_amount)+' · نقل '+money(x.transport_amount)+' · قبل الضريبة '+money(x.subtotal)+' · ضريبة 15% '+money(x.vat_amount)+' · الإجمالي '+money(x.total_amount)+' '+t('sar')+' — '+weeklyEntryStatus(x);}
 function materialInfoText(l,e=eqById(l?.equipment_id),withMoney=canSeeMoney()){const c=logCalc(l,e);if(!c.gravelTrips&&!c.soilTrips)return '';return 'مورد المواد: '+c.supplier.name+' · النقل: '+(c.transporter.type==='equipment_owner'?'صاحب المعدات ('+c.transporter.name+')':'غيره ('+c.transporter.name+')')+(withMoney?' · قيمة المادة '+money(c.materialAmount)+' '+t('sar')+' · قيمة النقل '+money(c.transportAmount)+' '+t('sar'):'');}
 function weekRange(){return {from:iso(weekStart),to:iso(addDays(weekStart,6))};}
 function periodRange(){
@@ -173,6 +211,7 @@ function tabsDef(){return [
  {id:'projects',icon:'📍',label:t('projects'),show:hasPerm('projects')},
  {id:'logs',icon:'▤',label:t('logs'),show:hasPerm('logs')},
  {id:'report',icon:'▦',label:t('weeklyReport'),show:hasPerm('report')},
+ {id:'weeklyReports',icon:'🗂',label:'التقارير الأسبوعية',show:canWeeklyReports()},
  {id:'statement',icon:'🧾',label:t('statement'),show:hasPerm('statement')},
  {id:'drivers',icon:'🚚',label:t('drivers'),show:hasPerm('drivers')},
  {id:'approvals',icon:'✓',label:t('approvals'),show:hasPerm('approvals'),badge:DB.logs.filter(l=>l.approval_status==='pending').length+(isOwner()?DB.logs.filter(l=>l.pending_edit).length:0)+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length},
@@ -276,6 +315,7 @@ function renderHome(){
  $('homeOwnersBtn').classList.toggle('hidden',!hasPerm('owners'));
  $('homeReportBtn').classList.toggle('hidden',!hasPerm('report'));
  $('homeStatementBtn').classList.toggle('hidden',!hasPerm('statement'));
+ if($('homeWeeklyReportsBtn'))$('homeWeeklyReportsBtn').classList.toggle('hidden',!canWeeklyReports());
  $('exceptionsCard').classList.toggle('hidden',!hasPerm('approvals'));
  const pend=visibleLogs().filter(l=>l.approval_status==='pending').length+(DB.driverLogs||[]).filter(l=>l.approval_status==='pending').length;
  const idle=weekLogs().filter(l=>Number(l.idle_hours||0)>=2).length;
@@ -324,10 +364,10 @@ function renderOwners(){
    if(q&&!eqs.length)return '';
    const acct=DB.users.find(u=>u.role==='contractor'&&u.owner_id===o.id);
    return `<div><strong>${esc(o.name)}</strong> <span class="chip">${o.separate?t('separateAccount'):t('mainAccount')}</span>
-   ${canSeeMoney()?`<div class="muted">المسؤول: ${esc(o.contact_person||'—')} · ${esc(o.phone||'—')} · الضريبي: ${esc(o.vat_number||'—')} · الدفع: ${esc(o.payment_terms||'—')}${o.notes?'<br>'+esc(o.notes):''}</div>`:''}
+   ${canSeeMoney()?`<div class="muted">المسؤول: ${esc(o.contact_person||'—')} · ${esc(o.phone||'—')} · الضريبي: ${esc(o.vat_number||'—')} · شروط الدفع: ${esc(paymentTerms(o))}${o.notes?'<br>'+esc(o.notes):''}</div>`:''}
    ${(isOwner()||hasPerm('owners'))?`<div class="row" style="margin-top:6px"><button class="secondary" data-edit-owner="${o.id}">تعديل المورد</button></div>`:''}
    ${isOwner()&&acct?`<div class="muted">${t('account')}: ${esc(nameTitle(acct))} · ${esc(acct.national_id)}</div>`:''}
-   ${eqs.map(e=>{const dup=DB.equipment.filter(x=>x.owner_id===o.id&&x.name===e.name).length;const cnt=logCountFor(e.id);const sites=[...new Set(logsInRange(periodRange()).filter(l=>l.equipment_id===e.id).map(l=>siteById(l.site_id)?.name||'—'))];return `<div>⚙ ${esc(e.name)}${repeatBadge(Math.max(dup,cnt))} <span class="chip ${eqOwnership(e)==='company'?'chip-approved':'chip-pending'}">${eqOwnership(e)==='company'?'ملك الشركة':'مستأجرة'}</span> <span class="chip">${{working:'تعمل',maintenance:'في الصيانة',stopped:'متوقفة بالموقع'}[e.equipment_status||'working']}</span><br><span class="muted">اللوحة/التسلسلي: ${esc(e.plate_serial||'—')} · العقد: ${{driver:'شامل السائق',driver:'شامل السائق',equipment_only:'معدة فقط'}[e.contract_type||'driver']} · العداد: ${money(e.current_meter||0)}</span>${canSeeMoney()?`<br>${money(e.unit_rate??e.daily_rate)} ${t('sar')} / ${{hour:'ساعة',day:'يوم',month:'شهر'}[e.billing_unit||'day']} · الإضافي ${money(e.overtime_rate??e.unit_rate??e.daily_rate)} ${t('sar')}/ساعة`:''}${sites.length?`<br><span class="muted">${t('site')}: ${esc(sites.join('، '))}</span>`:''}${(isOwner()||hasPerm('owners'))?`<div class="row" style="margin-top:6px"><button class="secondary" data-edit-eq="${e.id}">تعديل المعدة</button></div>`:''}</div>`;}).join('')||`<div class="muted">${t('noData')}</div>`}
+   ${eqs.map(e=>{const dup=DB.equipment.filter(x=>x.owner_id===o.id&&x.name===e.name).length;const cnt=logCountFor(e.id);const sites=[...new Set(logsInRange(periodRange()).filter(l=>l.equipment_id===e.id).map(l=>siteById(l.site_id)?.name||'—'))];return `<div>⚙ ${esc(e.name)}${repeatBadge(Math.max(dup,cnt))} <span class="chip ${eqOwnership(e)==='company'?'chip-approved':'chip-pending'}">${eqOwnership(e)==='company'?'ملك الشركة':'مستأجرة'}</span> <span class="chip">${{working:'تعمل',maintenance:'في الصيانة',stopped:'متوقفة بالموقع'}[e.equipment_status||'working']}</span><br><span class="muted">اللوحة/التسلسلي: ${esc(e.plate_serial||'—')} · العقد: ${{driver:'شامل السائق',driver:'شامل السائق',equipment_only:'معدة فقط'}[e.contract_type||'driver']} · العداد: ${money(e.current_meter||0)}</span>${canSeeMoney()?`<br>${money(e.unit_rate??e.daily_rate)} ${t('sar')} / ${{hour:'ساعة',day:'يوم',month:'شهر'}[e.billing_unit||'day']} · الإضافي تلقائي ${money(overtimeRateFor(e.daily_rate))} ${t('sar')}/ساعة (سعر اليوم ÷ 8)`:''}${sites.length?`<br><span class="muted">${t('site')}: ${esc(sites.join('، '))}</span>`:''}${(isOwner()||hasPerm('owners'))?`<div class="row" style="margin-top:6px"><button class="secondary" data-edit-eq="${e.id}">تعديل المعدة</button></div>`:''}</div>`;}).join('')||`<div class="muted">${t('noData')}</div>`}
    ${hasPerm('statement')?`<div class="row" style="margin-top:6px"><button class="secondary" data-statement-owner="${o.id}">🧾 ${t('statement')}</button></div>`:''}
    ${canSeeMoney()?`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(o.name)}</span><strong>${money(totals[o.id]?.total||0)} ${t('sar')}</strong><small>${money(totals[o.id]?.hours||0)} ${t('hours')} · ${money((totals[o.id]?.hours||0)/8)} ${t('days')}${totals[o.id]?.sites?.length?` · ${t('site')}: ${esc(totals[o.id].sites.join('، '))}`:''}</small></div>`:''}</div>`;
  }).join('')||`<div class="empty-state">${t('noData')}</div>`;
@@ -335,8 +375,8 @@ function renderOwners(){
  $('eqPresets').innerHTML=Object.keys(PRESETS).map(n=>`<option value="${esc(n)}">`).join('');
  $('addOwnerCard').style.display=(isOwner()||hasPerm('owners'))?'':'none';
  $('addEqCard').style.display=(isOwner()||hasPerm('owners'))?'':'none';
- document.querySelectorAll('[data-edit-owner]').forEach(b=>b.onclick=()=>{const o=ownerById(b.dataset.editOwner);editingOwnerId=o.id;$('newOwnerName').value=o.name;$('newOwnerSeparate').value=o.separate?'1':'0';$('newOwnerContact').value=o.contact_person||'';$('newOwnerPhone').value=o.phone||'';$('newOwnerVat').value=o.vat_number||'';$('newOwnerTerms').value=o.payment_terms||'شهري';$('newOwnerNotes').value=o.notes||'';$('addOwnerCard').scrollIntoView({behavior:'smooth'});});
- document.querySelectorAll('[data-edit-eq]').forEach(b=>b.onclick=()=>{const e=eqById(b.dataset.editEq);editingEqId=e.id;$('newEqOwner').value=e.owner_id;$('newEqName').value=e.name;$('newEqPlate').value=e.plate_serial||'';$('newEqOwnership').value=eqOwnership(e);$('newEqContract').value=e.contract_type||'driver';$('newEqBilling').value=e.billing_unit||'day';$('newEqRate').value=e.unit_rate??e.daily_rate;$('newEqOtRate').value=e.overtime_rate??'';$('newEqMonthlyHours').value=e.monthly_target_hours||260;$('newEqMeter').value=e.current_meter||0;$('newEqLastMaintenance').value=e.last_maintenance_meter||0;$('newEqStatus').value=e.equipment_status||'working';$('addEqCard').scrollIntoView({behavior:'smooth'});});
+ document.querySelectorAll('[data-edit-owner]').forEach(b=>b.onclick=()=>{const o=ownerById(b.dataset.editOwner);editingOwnerId=o.id;$('newOwnerName').value=o.name;$('newOwnerSeparate').value=o.separate?'1':'0';$('newOwnerContact').value=o.contact_person||'';$('newOwnerPhone').value=o.phone||'';$('newOwnerVat').value=o.vat_number||'';$('newOwnerTerms').value=paymentTerms(o);$('newOwnerNotes').value=o.notes||'';$('addOwnerCard').scrollIntoView({behavior:'smooth'});});
+ document.querySelectorAll('[data-edit-eq]').forEach(b=>b.onclick=()=>{const e=eqById(b.dataset.editEq);editingEqId=e.id;$('newEqOwner').value=e.owner_id;$('newEqName').value=e.name;$('newEqPlate').value=e.plate_serial||'';$('newEqOwnership').value=eqOwnership(e);$('newEqContract').value=e.contract_type||'driver';$('newEqBilling').value=e.billing_unit||'day';$('newEqRate').value=e.unit_rate??e.daily_rate;$('newEqOtRate').value=overtimeRateFor(e.daily_rate);$('newEqMonthlyHours').value=e.monthly_target_hours||260;$('newEqMeter').value=e.current_meter||0;$('newEqLastMaintenance').value=e.last_maintenance_meter||0;$('newEqStatus').value=e.equipment_status||'working';$('addEqCard').scrollIntoView({behavior:'smooth'});});
  document.querySelectorAll('[data-statement-owner]').forEach(b=>b.onclick=()=>{if(!isContractor())stmtOwnerId=b.dataset.statementOwner;renderStatement();showTab('statement');});
 }
 let lastLogEquipmentOwnerId='';
@@ -352,8 +392,8 @@ function syncLogAuto(){const e=eqById($('logEquipment')?.value);
  lastLogEquipmentOwnerId=e.owner_id;
  $('logAutoInfo').textContent=`صاحب المعدة: ${ownerById(e.owner_id)?.name||'—'} · الملكية: ${eqOwnership(e)==='company'?'ملك الشركة':'مستأجرة'} · العداد الحالي ${money(e.current_meter||0)}`;
  if(!$('logMeterStart').value)$('logMeterStart').value=e.current_meter||'';
- const l={calc_mode:'spec',equipment_id:e.id,hours:Number($('logHours').value||0),regular_hours:Number($('logHours').value||0),overtime_hours:Number($('logOvertime').value||0),downtime_hours:Number($('logDowntime').value||0),idle_hours:Number($('logIdle').value||0),gravel_trips:Number($('logGravelTrips').value||0),gravel_trip_price:canSeeMoney()?Number($('logGravelPrice').value||gravelTripPriceDefault):gravelTripPriceDefault,gravel_material_price:canSeeMoney()?Number($('logGravelMaterialPrice').value||0):0,soil_trips:Number($('logSoilTrips').value||0),soil_trip_price:canSeeMoney()?Number($('logSoilPrice').value||soilTripPriceDefault):soilTripPriceDefault,soil_material_price:canSeeMoney()?Number($('logSoilMaterialPrice').value||0):0,...logMaterialFields(e),billing_unit:e.billing_unit||'day',unit_rate:e.unit_rate??e.daily_rate,overtime_rate:e.overtime_rate??e.unit_rate??e.daily_rate,ownership_type:eqOwnership(e),daily_rate:e.daily_rate};
- document.querySelectorAll('.trip-price').forEach(x=>x.classList.toggle('hidden',!canSeeMoney()));const c=logCalc(l,e);$('logCalcPreview').textContent=canSeeMoney()?`قيمة اليومية ${money(c.gross)} ر.س · ردود بحص ${money(c.gravelTrips)} × ${money(c.gravelPrice)} (مادة ${money(c.gravelMaterialPrice)} + نقل ${money(c.gravelTransportPrice)}) · ردود تراب ${money(c.soilTrips)} × ${money(c.soilPrice)} (مادة ${money(c.soilMaterialPrice)} + نقل ${money(c.soilTransportPrice)}) · ${materialInfoText(l,e,true)} · المستحق لصاحب المعدة ${money(c.net)} ر.س`:'الساعات وعدد الردود ومورد المواد والناقل فقط؛ الأسعار مخفية عن هذا الحساب.';}
+ const l={calc_mode:'spec',equipment_id:e.id,hours:Number($('logHours').value||0),regular_hours:Number($('logHours').value||0),overtime_hours:Number($('logOvertime').value||0),downtime_hours:Number($('logDowntime').value||0),idle_hours:Number($('logIdle').value||0),gravel_trips:Number($('logGravelTrips').value||0),gravel_trip_price:canSeeMoney()?Number($('logGravelPrice').value||gravelTripPriceDefault):gravelTripPriceDefault,gravel_material_price:canSeeMoney()?Number($('logGravelMaterialPrice').value||0):0,soil_trips:Number($('logSoilTrips').value||0),soil_trip_price:canSeeMoney()?Number($('logSoilPrice').value||soilTripPriceDefault):soilTripPriceDefault,soil_material_price:canSeeMoney()?Number($('logSoilMaterialPrice').value||0):0,...logMaterialFields(e),billing_unit:e.billing_unit||'day',unit_rate:e.unit_rate??e.daily_rate,overtime_rate:overtimeRateFor(e.daily_rate),ownership_type:eqOwnership(e),daily_rate:e.daily_rate};
+ document.querySelectorAll('.trip-price').forEach(x=>x.classList.toggle('hidden',!canSeeMoney()));if($('logOvertimeRate'))$('logOvertimeRate').value=canSeeMoney()?overtimeRateFor(e.daily_rate):'';const c=logCalc(l,e);$('logCalcPreview').textContent=canSeeMoney()?`قيمة اليومية ${money(c.gross)} ر.س · الإضافي ${money(c.overtime)} ساعة × ${money(c.overtimeRate)} ر.س (سعر اليوم ${money(e.daily_rate)} ÷ 8) = ${money(c.overtimeAmount)} ر.س · ردود بحص ${money(c.gravelTrips)} × ${money(c.gravelPrice)} (مادة ${money(c.gravelMaterialPrice)} + نقل ${money(c.gravelTransportPrice)}) · ردود تراب ${money(c.soilTrips)} × ${money(c.soilPrice)} (مادة ${money(c.soilMaterialPrice)} + نقل ${money(c.soilTransportPrice)}) · ${materialInfoText(l,e,true)} · المستحق لصاحب المعدة ${money(c.net)} ر.س`:'الساعات وعدد الردود ومورد المواد والناقل فقط؛ الأسعار مخفية عن هذا الحساب.';}
 function renderLogs(){
  $('logFormCard').style.display=(isOwner()||isContractor()||(me.role==='supervisor'&&hasPerm('logs')))?'':'none';
  const keepEq=$('logEquipment').value,keepSite=$('logSite').value,keepOwner=$('logOwner')?.value||'';
@@ -411,17 +451,17 @@ function reportHTML(){
  const d=reportData(), r=periodRange(), a=r.from, b=r.to;
  const head=`<tr><th>${t('equipment')}</th><th>${t('site')}</th><th>${t('workHours')}</th><th>${t('days')}</th><th>${t('idleHours')}</th><th>ردود بحص</th><th>ردود تراب</th><th>الردود: مادة / نقل</th><th>${t('rate')}</th><th>المستحق لصاحب المعدة (${t('sar')})</th></tr>`;
  const accountText=x=>[...x.materialAccounts.map(a=>'مورد: '+a.name),...x.transportAccounts.map(a=>'نقل: '+(a.type==='equipment_owner'?'صاحب المعدات ('+a.name+')':'غيره ('+a.name+')'))].join(' · ');
- const group=g=>`<tr class="owner"><td colspan="10">${esc(g.owner.name)}</td></tr>`+
+ const group=g=>`<tr class="owner"><td colspan="10">${esc(g.owner.name)} — شروط الدفع: ${esc(paymentTerms(g.owner))}</td></tr>`+
   g.eqs.map(x=>`<tr><td>${esc(x.eq.name)}${repeatBadge(x.logs)}</td><td>${esc(x.sites.join('، '))}</td><td>${money(x.hours)}</td><td>${money(x.days)}</td><td>${money(x.idle)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.materialAmount)} / ${money(x.transportAmount)}${accountText(x)?`<br><small>${esc(accountText(x))}</small>`:''}</td><td>${money(x.eq.daily_rate)}</td><td>${money(x.amount)}</td></tr>`).join('')+
   `<tr class="subtotal"><td>${t('ownerTotal')} ${esc(g.owner.name)}</td><td>${esc(g.sites.join('، '))}</td><td>${money(g.hours)}</td><td>${money(g.hours/8)}</td><td>${money(g.idle)}</td><td>${money(g.gravel)}</td><td>${money(g.soil)}</td><td>${money(g.materialAmount)} / ${money(g.transportAmount)}</td><td></td><td>${money(g.total)}</td></tr>`;
- const materialAccount=d.materialAccounts.length?`<div class="section-head">حساب المواد حسب المورد</div><div class="table-wrap"><table class="report"><tr><th>مورد المواد</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة المادة (${t('sar')})</th></tr>${d.materialAccounts.map(x=>`<tr><td>${esc(x.name)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.materialAmount)}</td></tr>`).join('')}<tr class="subtotal"><td>إجمالي المواد</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.gravel,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.soil,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.logs,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.materialAmount,0))}</td></tr></table></div>`:'';
- const transportAccount=d.transportAccounts.length?`<div class="section-head">حساب النقل حسب الناقل</div><div class="table-wrap"><table class="report"><tr><th>الناقل</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة النقل (${t('sar')})</th></tr>${d.transportAccounts.map(x=>`<tr><td>${esc(x.type==='equipment_owner'?'صاحب المعدات — '+x.name:'غيره — '+x.name)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.transportAmount)}</td></tr>`).join('')}<tr class="subtotal"><td>إجمالي النقل</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.gravel,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.soil,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.logs,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.transportAmount,0))}</td></tr></table></div>`:'';
+ const materialAccount=d.materialAccounts.length?`<div class="section-head">حساب المواد حسب المورد</div><div class="table-wrap"><table class="report"><tr><th>مورد المواد</th><th>شروط الدفع</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة المادة (${t('sar')})</th></tr>${d.materialAccounts.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.payment_terms)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.materialAmount)}</td></tr>`).join('')}<tr class="subtotal"><td>إجمالي المواد</td><td></td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.gravel,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.soil,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.logs,0))}</td><td>${money(d.materialAccounts.reduce((a,x)=>a+x.materialAmount,0))}</td></tr></table></div>`:'';
+ const transportAccount=d.transportAccounts.length?`<div class="section-head">حساب النقل حسب الناقل</div><div class="table-wrap"><table class="report"><tr><th>الناقل</th><th>شروط الدفع</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة النقل (${t('sar')})</th></tr>${d.transportAccounts.map(x=>`<tr><td>${esc(x.type==='equipment_owner'?'صاحب المعدات — '+x.name:'غيره — '+x.name)}</td><td>${esc(x.payment_terms)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.transportAmount)}</td></tr>`).join('')}<tr class="subtotal"><td>إجمالي النقل</td><td></td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.gravel,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.soil,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.logs,0))}</td><td>${money(d.transportAccounts.reduce((a,x)=>a+x.transportAmount,0))}</td></tr></table></div>`:'';
 
  const section=(title,groups,total)=>groups.length?`<div class="section-head">${title}</div><div class="table-wrap"><table class="report">${head}${groups.map(group).join('')}
  <tr class="section-total"><td>${t('sectionTotal')}</td><td colspan="8"></td><td>${money(total)}</td></tr></table></div>`:'';
  return `<div class="report-title">${companyLogo?`<img class="report-logo" src="${companyLogo}" alt="">`:''}<b>${t('company')}</b><span>${t('weeklyReport')} — ${esc(periodLabel())}${reportProjectId?' — مشروع: '+esc(selectedReportSiteText(d)):''}</span></div>
- ${d.groups.length?`<div class="owners-totals">${d.groups.map(g=>`<div class="owner-total-box"><span>${t('ownerTotal')} — ${esc(g.owner.name)}</span><strong>${money(g.total)} ${t('sar')}</strong><small>${t('site')}: ${esc(g.sites.join('، '))} · مادة ${money(g.materialAmount)} · نقل ${money(g.transportAmount)}</small></div>`).join('')}</div>`:''}
- ${section(t('mainSection'),d.main,d.mainTotal)}${section(t('separateSection'),d.sep,d.sepTotal)}${materialAccount}${transportAccount}
+ ${d.groups.length?`<div class="owners-totals">${d.groups.map(g=>`<div class="owner-total-box"><span>${t('ownerTotal')} — ${esc(g.owner.name)}</span><strong>${money(g.total)} ${t('sar')}</strong><small>${t('site')}: ${esc(g.sites.join('، '))} · شروط الدفع: ${esc(paymentTerms(g.owner))} · مادة ${money(g.materialAmount)} · نقل ${money(g.transportAmount)}</small></div>`).join('')}</div>`:''}
+ ${section(t('mainSection'),d.main,d.mainTotal)}${section(t('separateSection'),d.sep,d.sepTotal)}${materialAccount}${transportAccount}${weeklyEntriesHTML(r)}
  ${d.groups.length?'':`<div class="empty-state">${t('noData')}</div>`}
  <div class="grand-total"><small>${t('grand')} شامل أصحاب المعدات ${money(d.ownersTotal)} + مواد موردين آخرين ${money(d.externalMaterialAmount)} + نقل آخرين ${money(d.externalTransportAmount)}</small>${money(d.grand)} ${t('sar')}</div>
  <div class="signatures"><div>${t('prepared')}<span></span></div><div>${t('approvedBy')}<span></span></div></div>`;
@@ -433,7 +473,7 @@ function renderReport(){
  if(document.activeElement!==$('reportTo'))$('reportTo').value=customTo;
  $('periodLine').textContent=periodLabel()+(reportProjectId?' · مشروع: '+selectedReportSiteText(reportData()):' · كل المشاريع');
  const rp=$('reportProject');if(rp){rp.innerHTML='<option value="">كل المشاريع</option>'+DB.sites.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');rp.value=reportProjectId;}
- $('reportArea').innerHTML=reportHTML();renderProjectCost();
+ $('reportArea').innerHTML=reportHTML();renderProjectCost();if(canWeeklyReports()&&reportType==='week')saveWeeklyReportSnapshot('auto');
 }
 function projectCostData(){
  const pid=$('pcProject')?.value||'',own=$('pcOwnership')?.value||'',from=$('pcFrom')?.value||periodRange().from,to=$('pcTo')?.value||periodRange().to;
@@ -476,7 +516,7 @@ function statementData(ownerId){
  logs.forEach(l=>countByEq[l.equipment_id]=(countByEq[l.equipment_id]||0)+1);
  eqs.forEach(e=>dupByName[e.name]=(dupByName[e.name]||0)+1);
  const rows=logs.map(l=>{const e=eqById(l.equipment_id);const hours=Number(l.hours||0);const c=logCalc(l,e);
-   return {date:l.work_date,equipment:e?.name||l.equipment_name||'',count:Math.max(countByEq[l.equipment_id]||1,dupByName[e?.name]||1),site:siteById(l.site_id)?.name||'—',hours,days:hours/8,overtime:c.overtime,downtime:c.downtime,gravel:c.gravelTrips,soil:c.soilTrips,rate:c.rate,gross:c.gross,tripAmount:c.tripAmount,materialAmount:c.materialAmount,transportAmount:c.transportAmount,ownerTripAmount:c.ownerTripAmount,supplier:c.supplier,transporter:c.transporter,amount:c.net};});
+   return {date:l.work_date,equipment:e?.name||l.equipment_name||'',count:Math.max(countByEq[l.equipment_id]||1,dupByName[e?.name]||1),site:siteById(l.site_id)?.name||'—',hours,days:hours/8,overtime:c.overtime,overtimeRate:c.overtimeRate,overtimeAmount:c.overtimeAmount,downtime:c.downtime,gravel:c.gravelTrips,soil:c.soilTrips,rate:c.rate,gross:c.gross,tripAmount:c.tripAmount,materialAmount:c.materialAmount,transportAmount:c.transportAmount,ownerTripAmount:c.ownerTripAmount,supplier:c.supplier,transporter:c.transporter,amount:c.net};});
  const allApproved=DB.logs.filter(l=>l.approval_status==='approved'&&l.work_date>=r.from&&l.work_date<=r.to&&(!stmtProjectId||l.site_id===stmtProjectId));
  const isOwnerParty=(id,name)=>id===owner.id||(!id&&name===owner.name);
  const materialLogs=allApproved.filter(l=>{const c=logCalc(l);return (c.gravelTrips||c.soilTrips)&&isOwnerParty(c.supplier.id,c.supplier.name);});
@@ -489,14 +529,14 @@ function statementData(ownerId){
 function statementHTML(){
  const d=statementData();
  const head=`<tr><th>${t('date')}</th><th>${t('equipment')}</th><th>${t('site')}</th><th>أساسي</th><th>إضافي</th><th>أعطال</th><th>ردود بحص</th><th>ردود تراب</th><th>قيمة اليومية</th><th>الردود: مادة / نقل</th><th>الصافي قبل الضريبة</th></tr>`;
- const body=d.rows.map(x=>`<tr><td>${x.date}</td><td>${esc(x.equipment)}${repeatBadge(x.count)}</td><td>${esc(x.site)}${(x.gravel||x.soil)?`<br><small>مورد المواد: ${esc(x.supplier.name)} · النقل: ${esc(x.transporter.type==='equipment_owner'?'صاحب المعدات ('+x.transporter.name+')':'غيره ('+x.transporter.name+')')}</small>`:''}</td><td>${money(x.hours)}</td><td>${money(x.overtime)}</td><td>${money(x.downtime)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.gross)}</td><td>${money(x.materialAmount)} / ${money(x.transportAmount)}</td><td>${money(x.amount)}</td></tr>`).join('');
- const materialAccount=d.materialAccounts.length?`<div class="section-head">حساب المواد باسم المورد — ${esc(d.owner?.name||'')}</div><div class="table-wrap"><table class="report"><tr><th>مورد المواد</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة المادة</th></tr>${d.materialAccounts.map(x=>`<tr><td>${esc(x.name)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.materialAmount)}</td></tr>`).join('')}</table></div>`:'';
- const transportAccount=d.transportAccounts.length?`<div class="section-head">حساب النقل — ${esc(d.owner?.name||'')}</div><div class="table-wrap"><table class="report"><tr><th>الناقل</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة النقل</th></tr>${d.transportAccounts.map(x=>`<tr><td>${esc(x.type==='equipment_owner'?'صاحب المعدات — '+x.name:'غيره — '+x.name)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.transportAmount)}</td></tr>`).join('')}</table></div>`:'';
+ const body=d.rows.map(x=>`<tr><td>${x.date}</td><td>${esc(x.equipment)}${repeatBadge(x.count)}</td><td>${esc(x.site)}${(x.gravel||x.soil)?`<br><small>مورد المواد: ${esc(x.supplier.name)} · النقل: ${esc(x.transporter.type==='equipment_owner'?'صاحب المعدات ('+x.transporter.name+')':'غيره ('+x.transporter.name+')')}</small>`:''}</td><td>${money(x.hours)}</td><td>${money(x.overtime)}${x.overtime?`<br><small>× ${money(x.overtimeRate)} = ${money(x.overtimeAmount)}</small>`:''}</td><td>${money(x.downtime)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.gross)}</td><td>${money(x.materialAmount)} / ${money(x.transportAmount)}</td><td>${money(x.amount)}</td></tr>`).join('');
+ const materialAccount=d.materialAccounts.length?`<div class="section-head">حساب المواد باسم المورد — ${esc(d.owner?.name||'')}</div><div class="table-wrap"><table class="report"><tr><th>مورد المواد</th><th>شروط الدفع</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة المادة</th></tr>${d.materialAccounts.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.payment_terms)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.materialAmount)}</td></tr>`).join('')}</table></div>`:'';
+ const transportAccount=d.transportAccounts.length?`<div class="section-head">حساب النقل — ${esc(d.owner?.name||'')}</div><div class="table-wrap"><table class="report"><tr><th>الناقل</th><th>شروط الدفع</th><th>ردود بحص</th><th>ردود تراب</th><th>عدد اليوميات</th><th>قيمة النقل</th></tr>${d.transportAccounts.map(x=>`<tr><td>${esc(x.type==='equipment_owner'?'صاحب المعدات — '+x.name:'غيره — '+x.name)}</td><td>${esc(x.payment_terms)}</td><td>${money(x.gravel)}</td><td>${money(x.soil)}</td><td>${money(x.logs)}</td><td>${money(x.transportAmount)}</td></tr>`).join('')}</table></div>`:'';
 
- return `<div class="report-title">${companyLogo?`<img class="report-logo" src="${companyLogo}" alt="">`:''}<b>${t('company')}</b><span>${t('statement')} — ${esc(d.owner?.name||'')} — ${esc(statementLabel())}${stmtProjectId?' — مشروع: '+esc(siteById(stmtProjectId)?.name||''):''}</span></div>
+ return `<div class="report-title">${companyLogo?`<img class="report-logo" src="${companyLogo}" alt="">`:''}<b>${t('company')}</b><span>${t('statement')} — ${esc(d.owner?.name||'')} — شروط الدفع: ${esc(paymentTerms(d.owner))} — ${esc(statementLabel())}${stmtProjectId?' — مشروع: '+esc(siteById(stmtProjectId)?.name||''):''}</span></div>
  ${d.rows.length?`<div class="table-wrap"><table class="report">${head}${body}
  <tr class="subtotal"><td colspan="3">إجمالي معدات ${esc(d.owner.name)}</td><td>${money(d.hours)}</td><td>${money(d.rows.reduce((s,x)=>s+x.overtime,0))}</td><td>${money(d.rows.reduce((s,x)=>s+x.downtime,0))}</td><td>${money(d.gravel)}</td><td>${money(d.soil)}</td><td>${money(d.gross)}</td><td>${money(d.materialAmount)} / ${money(d.transportAmount)}</td><td>${money(d.equipmentTotal)}</td></tr></table></div>`
- :`<div class="empty-state">${t('noStatement')}</div>`}${materialAccount}${transportAccount}
+ :`<div class="empty-state">${t('noStatement')}</div>`}${materialAccount}${transportAccount}${d.owner?weeklyEntriesHTML(d.range,d.owner.id,false):''}
  <div class="grand-total"><small>معدات ${money(d.equipmentTotal)} + مواد وردها لمعدات أخرى ${money(d.materialCredit)} + نقل لمعدات أخرى ${money(d.transportCredit)} = الصافي قبل الضريبة ${money(d.total)} · ضريبة القيمة المضافة 15% ${money(d.vat)}</small>الإجمالي شامل الضريبة ${money(d.totalWithVat)} ${t('sar')}</div>
  <div class="signatures"><div>${t('prepared')}<span></span></div><div>${t('approvedBy')}<span></span></div></div>`;
 }
@@ -521,17 +561,18 @@ function statementExcelRows(){
  const rows=[
   ...(companyLogo?[{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''}]:[]),
   {style:'title',merge:true,text:t('company')},
-  {style:'sub',merge:true,text:`${t('statement')} — ${d.owner?.name||''} — ${statementLabel()}`},
+  {style:'sub',merge:true,text:`${t('statement')} — ${d.owner?.name||''} — شروط الدفع: ${paymentTerms(d.owner)} — ${statementLabel()}`},
   {style:'header',cells:[t('date'),t('equipment'),t('site'),'أساسي','إضافي','أعطال','ردود بحص','ردود تراب','قيمة اليومية','الردود: مادة / نقل','الصافي قبل الضريبة']}];
  d.rows.forEach(x=>rows.push({style:'data',cells:[x.date,x.equipment+(x.count>1?' ×'+x.count:''),x.site+((x.gravel||x.soil)?' · مورد المواد: '+x.supplier.name+' · النقل: '+(x.transporter.type==='equipment_owner'?'صاحب المعدات ('+x.transporter.name+')':'غيره ('+x.transporter.name+')'):''),x.hours,x.overtime,x.downtime,x.gravel,x.soil,Number(x.gross.toFixed(2)),Number(x.materialAmount.toFixed(2))+' / '+Number(x.transportAmount.toFixed(2)),Number(x.amount.toFixed(2))]}));
  rows.push({style:'subtotal',cells:['إجمالي المعدات',d.owner?.name||'','',d.hours,'','',d.gravel,d.soil,Number(d.gross.toFixed(2)),Number(d.materialAmount.toFixed(2))+' / '+Number(d.transportAmount.toFixed(2)),Number(d.equipmentTotal.toFixed(2))]});
- d.materialAccounts.forEach(x=>rows.push({style:'data',cells:['حساب المواد حسب المورد',x.name,'','','','',x.gravel,x.soil,'',Number(x.materialAmount.toFixed(2)),'']}));
- d.transportAccounts.forEach(x=>rows.push({style:'data',cells:['حساب النقل حسب الناقل',(x.type==='equipment_owner'?'صاحب المعدات — ':'غيره — ')+x.name,'','','','',x.gravel,x.soil,'',Number(x.transportAmount.toFixed(2)),'']}));
+ d.materialAccounts.forEach(x=>rows.push({style:'data',cells:['حساب المواد حسب المورد',x.name+' — شروط الدفع: '+x.payment_terms,'','','','',x.gravel,x.soil,'',Number(x.materialAmount.toFixed(2)),'']}));
+ d.transportAccounts.forEach(x=>rows.push({style:'data',cells:['حساب النقل حسب الناقل',(x.type==='equipment_owner'?'صاحب المعدات — ':'غيره — ')+x.name+' — شروط الدفع: '+x.payment_terms,'','','','',x.gravel,x.soil,'',Number(x.transportAmount.toFixed(2)),'']}));
  rows.push({style:'data',cells:['مواد وردها لمعدات أخرى',d.owner?.name||'','','','','','','','',Number(d.materialCredit.toFixed(2)) ]});
  rows.push({style:'data',cells:['نقل لمعدات أخرى',d.owner?.name||'','','','','','','','',Number(d.transportCredit.toFixed(2)) ]});
  rows.push({style:'subtotal',cells:[t('statementTotal'),d.owner?.name||'','','','','','','','',Number(d.total.toFixed(2))]});
  rows.push({style:'data',cells:['ضريبة القيمة المضافة 15%','','','','','','','','','',Number(d.vat.toFixed(2))]});
  rows.push({style:'grand',cells:['الإجمالي شامل الضريبة',d.owner?.name||'','','','','','','','','',Number(d.totalWithVat.toFixed(2))]});
+ if(d.owner)weeklyEntriesInRange(d.range,d.owner.id).forEach(x=>rows.push({style:'data',cells:['قيد أسبوعي تلقائي',x.supplier_name+' — '+x.week_start+' ← '+x.week_end+' — شروط الدفع: '+x.payment_terms,weeklyEntryStatus(x),x.logs_count,'','',x.gravel_trips,x.soil_trips,Number(x.equipment_amount.toFixed(2)),Number(x.material_amount.toFixed(2))+' / '+Number(x.transport_amount.toFixed(2)),Number(x.total_amount.toFixed(2))]}));
  rows.push({style:'data',cells:[t('prepared'),'','','','','',t('approvedBy'),'']});
  return rows;
 }
@@ -663,7 +704,7 @@ function renderApprovals(){
  document.querySelectorAll('#approvalsList [data-edit-log]').forEach(b=>b.onclick=()=>startEditLog(b.dataset.editLog));
  const decideEdit=(id,ok)=>{const l=DB.logs.find(x=>x.id===id);if(!l||!l.pending_edit||!isSystemAdmin())return;const p=l.pending_edit,before=logSummary(l),creator=userById(l.created_by);
   if(ok){const wasContractor=creator?.role==='contractor'||l.requires_dual_approval;
-   Object.assign(l,{equipment_id:p.equipment_id,site_id:p.site_id,work_date:p.work_date,hours:p.hours,idle_hours:p.idle_hours||0,meter_start:p.meter_start??null,meter_end:p.meter_end??null,status:p.status||'work',notes:p.notes||'',driver_name:p.driver_name||'',regular_hours:p.regular_hours??p.hours,overtime_hours:p.overtime_hours||0,downtime_hours:p.downtime_hours??p.idle_hours??0,gravel_trips:p.gravel_trips||0,gravel_trip_price:p.gravel_trip_price??gravelTripPriceDefault,soil_trips:p.soil_trips||0,soil_trip_price:p.soil_trip_price??soilTripPriceDefault,attachment_photo:p.attachment_photo||l.attachment_photo||'',gps_location:p.gps_location||'',calc_mode:p.calc_mode||l.calc_mode,billing_unit:p.billing_unit||l.billing_unit,unit_rate:p.unit_rate??l.unit_rate,overtime_rate:p.overtime_rate??l.overtime_rate,ownership_type:p.ownership_type||l.ownership_type,is_late:p.work_date<iso(new Date()),late_reason:p.work_date<iso(new Date())?(p.late_reason||''):'',approval_status:wasContractor?'pending':(isAutoApprovedRecorder(creator)?'approved':'pending'),requires_dual_approval:!!wasContractor,monitor_approved_by:null,monitor_approved_at:null,supervisor_approved_by:null,supervisor_approved_at:null,daily_rate:eqById(p.equipment_id)?.daily_rate??l.daily_rate});
+   Object.assign(l,{equipment_id:p.equipment_id,site_id:p.site_id,work_date:p.work_date,hours:p.hours,idle_hours:p.idle_hours||0,meter_start:p.meter_start??null,meter_end:p.meter_end??null,status:p.status||'work',notes:p.notes||'',driver_name:p.driver_name||'',regular_hours:p.regular_hours??p.hours,overtime_hours:p.overtime_hours||0,downtime_hours:p.downtime_hours??p.idle_hours??0,gravel_trips:p.gravel_trips||0,gravel_trip_price:p.gravel_trip_price??gravelTripPriceDefault,soil_trips:p.soil_trips||0,soil_trip_price:p.soil_trip_price??soilTripPriceDefault,attachment_photo:p.attachment_photo||l.attachment_photo||'',gps_location:p.gps_location||'',calc_mode:p.calc_mode||l.calc_mode,billing_unit:p.billing_unit||l.billing_unit,unit_rate:p.unit_rate??l.unit_rate,overtime_rate:overtimeRateFor(eqById(p.equipment_id)?.daily_rate??l.daily_rate),ownership_type:p.ownership_type||l.ownership_type,is_late:p.work_date<iso(new Date()),late_reason:p.work_date<iso(new Date())?(p.late_reason||''):'',approval_status:wasContractor?'pending':(isAutoApprovedRecorder(creator)?'approved':'pending'),requires_dual_approval:!!wasContractor,monitor_approved_by:null,monitor_approved_at:null,supervisor_approved_by:null,supervisor_approved_at:null,daily_rate:eqById(p.equipment_id)?.daily_rate??l.daily_rate});
    audit('موافقة مدير النظام على تعديل يومية — قبل: '+before+' — بعد: '+logSummary(l)+' — طلب التعديل: '+nameTitle(userById(l.edit_requested_by)));}
   else audit('رفض مدير النظام طلب تعديل يومية — قبل: '+before+' — المطلوب: '+logSummary(p)+' — طلب التعديل: '+nameTitle(userById(l.edit_requested_by)));
   l.pending_edit=null;l.edit_requested_by=null;l.edit_requested_at=null;save();renderAll();};
@@ -768,7 +809,7 @@ function renderAccount(){
   renderAccountRequests();
  }
 }
-function renderAll(){renderTabs();renderHome();renderOwners();renderProjects();renderLogs();renderReport();renderStatement();renderDrivers();renderApprovals();renderAccount();showTab(currentTab);}
+function renderAll(){renderTabs();renderHome();renderOwners();renderProjects();renderLogs();renderReport();renderWeeklyReports();renderStatement();renderDrivers();renderApprovals();renderAccount();showTab(currentTab);}
 function loginAs(u){me=u;if(u.role==='owner')loadAccountRequests().then(()=>renderAccountRequests());document.body.classList.remove('login-mode');$('demoBanner').classList.add('hidden');$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('tabs').classList.remove('hidden');$('logout').classList.remove('hidden');currentTab='home';renderAll();}
 function logout(){me=null;document.body.classList.add('login-mode');$('demoBanner').classList.remove('hidden');$('loginView').classList.remove('hidden');$('appView').classList.add('hidden');$('tabs').classList.add('hidden');$('logout').classList.add('hidden');}
 $('contractorPrevWeek').onclick=()=>{contractorWeekStart=addDays(contractorWeekStart,-7);renderContractorWeek();};
@@ -823,20 +864,21 @@ $('logAddEquipmentBtn').onclick=()=>{const ownerId=$('logOwner').value;showTab('
 $('logFilterClear').onclick=()=>{['logSearch','logFilterSite','logFilterOwner','logFilterStatus','logFilterFrom','logFilterTo'].forEach(id=>$(id).value='');renderLogs();};['logHours','logOvertime','logDowntime','logGravelTrips','logGravelPrice','logGravelMaterialPrice','logSoilTrips','logSoilPrice','logSoilMaterialPrice','logMaterialSupplierName','logMaterialTransporterName'].forEach(id=>$(id).oninput=syncLogAuto);['logMaterialSupplier','logMaterialTransporterType','logMaterialTransporter'].forEach(id=>$(id).onchange=syncLogAuto);
 $('logPhoto').onchange=e=>{const f=e.target.files[0];if(!f)return;const img=new Image(),url=URL.createObjectURL(f);img.onload=()=>{const c=document.createElement('canvas'),scale=Math.min(1,900/img.width);c.width=img.width*scale;c.height=img.height*scale;c.getContext('2d').drawImage(img,0,0,c.width,c.height);logPhotoData=c.toDataURL('image/jpeg',.72);$('logPhotoPreview').src=logPhotoData;$('logPhotoPreview').classList.remove('hidden');URL.revokeObjectURL(url);};img.src=url;};
 $('logGpsBtn').onclick=()=>{if(!navigator.geolocation){$('logMsg').textContent='GPS غير متاح على هذا الجهاز';return;}navigator.geolocation.getCurrentPosition(pos=>{$('logGps').value=pos.coords.latitude.toFixed(6)+','+pos.coords.longitude.toFixed(6);},()=>{$('logMsg').textContent='ما قدرناش نلتقط GPS، فعّل الموقع وحاول تاني';},{timeout:8000});};
-$('newEqName').oninput=e=>{if(PRESETS[e.target.value]!=null)$('newEqRate').value=PRESETS[e.target.value];};
+$('newEqName').oninput=e=>{if(PRESETS[e.target.value]!=null){$('newEqRate').value=PRESETS[e.target.value];$('newEqOtRate').value=overtimeRateFor(PRESETS[e.target.value]);}};
+$('newEqRate').oninput=e=>{$('newEqOtRate').value=overtimeRateFor(e.target.value);};
 $('addOwnerBtn').onclick=()=>{
  const name=$('newOwnerName').value.trim(),phone=$('newOwnerPhone').value.trim(),vat=$('newOwnerVat').value.trim();
  if(!name||(phone&&!/^05\d{8}$/.test(phone))||(vat&&!/^\d{15}$/.test(vat))){$('ownerMsg').textContent='راجع الاسم والجوال 05xxxxxxxx والرقم الضريبي 15 رقم';return;}
- const data={name,separate:$('newOwnerSeparate').value==='1',contact_person:$('newOwnerContact').value.trim(),phone,vat_number:vat,payment_terms:$('newOwnerTerms').value,notes:$('newOwnerNotes').value.trim()};
+ const data={name,separate:$('newOwnerSeparate').value==='1',contact_person:$('newOwnerContact').value.trim(),phone,vat_number:vat,payment_terms:$('newOwnerTerms').value||DEFAULT_PAYMENT_TERMS,notes:$('newOwnerNotes').value.trim()};
  if(editingOwnerId)Object.assign(ownerById(editingOwnerId),data);else DB.owners.push({id:nid('own'),...data});
  audit((editingOwnerId?'تعديل مورد/صاحب معدات: ':'إضافة مورد/صاحب معدات: ')+name);editingOwnerId=null;save();
- ['newOwnerName','newOwnerContact','newOwnerPhone','newOwnerVat','newOwnerNotes'].forEach(id=>$(id).value='');$('ownerMsg').textContent=t('saved');renderAll();
+ ['newOwnerName','newOwnerContact','newOwnerPhone','newOwnerVat','newOwnerNotes'].forEach(id=>$(id).value='');$('newOwnerTerms').value=DEFAULT_PAYMENT_TERMS;$('ownerMsg').textContent=t('saved');renderAll();
 };
 $('addEqBtn').onclick=()=>{
  const name=$('newEqName').value.trim(),rate=Number($('newEqRate').value),plate=$('newEqPlate').value.trim();
  if(!name||!(rate>0)||!$('newEqOwner').value){$('eqMsg').textContent=t('fillRequired');return;}
  if(plate&&DB.equipment.some(e=>e.plate_serial===plate&&e.id!==editingEqId)){$('eqMsg').textContent='رقم اللوحة/التسلسلي مكرر';return;}
- const data={owner_id:$('newEqOwner').value,name,daily_rate:rate,plate_serial:plate,ownership_type:$('newEqOwnership').value,contract_type:$('newEqContract').value,billing_unit:$('newEqBilling').value,unit_rate:rate,overtime_rate:$('newEqOtRate').value===''?rate:Number($('newEqOtRate').value),monthly_target_hours:Number($('newEqMonthlyHours').value||260),current_meter:Number($('newEqMeter').value||0),last_maintenance_meter:Number($('newEqLastMaintenance').value||0),equipment_status:$('newEqStatus').value};
+ const data={owner_id:$('newEqOwner').value,name,daily_rate:rate,plate_serial:plate,ownership_type:$('newEqOwnership').value,contract_type:$('newEqContract').value,billing_unit:$('newEqBilling').value,unit_rate:rate,overtime_rate:overtimeRateFor(rate),monthly_target_hours:Number($('newEqMonthlyHours').value||260),current_meter:Number($('newEqMeter').value||0),last_maintenance_meter:Number($('newEqLastMaintenance').value||0),equipment_status:$('newEqStatus').value};
  if(editingEqId)Object.assign(eqById(editingEqId),data);else DB.equipment.push({id:nid('eq'),...data});
  audit((editingEqId?'تعديل معدة: ':'إضافة معدة: ')+name);editingEqId=null;save();$('newEqName').value='';$('newEqPlate').value='';$('newEqRate').value='';$('eqMsg').textContent=t('saved');renderAll();
 };
@@ -867,7 +909,7 @@ $('addLogBtn').onclick=()=>{
  const meterStart=$('logMeterStart').value===''?null:Number($('logMeterStart').value),meterEnd=$('logMeterEnd').value===''?null:Number($('logMeterEnd').value);
  if(meterStart!=null&&meterEnd!=null&&meterEnd<meterStart){$('logMsg').textContent='عداد النهاية لازم يكون أكبر من أو يساوي عداد البداية';return;}
  if(!editingLogId&&!logPhotoData){$('logMsg').textContent='صورة كرت التشغيل/العداد إلزامية';return;}
- const spec={driver_name:$('logDriverName').value.trim(),regular_hours:hours,overtime_hours:Number($('logOvertime').value||0),downtime_hours:Number($('logDowntime').value||0),gravel_trips:gravelTrips,gravel_trip_price:canSeeMoney()?Number($('logGravelPrice').value||gravelTripPriceDefault):gravelTripPriceDefault,gravel_material_price:canSeeMoney()?Number($('logGravelMaterialPrice').value||0):0,soil_trips:soilTrips,soil_trip_price:canSeeMoney()?Number($('logSoilPrice').value||soilTripPriceDefault):soilTripPriceDefault,soil_material_price:canSeeMoney()?Number($('logSoilMaterialPrice').value||0):0,...materialFields,attachment_photo:logPhotoData,gps_location:$('logGps').value.trim(),calc_mode:'spec',billing_unit:e.billing_unit||'day',unit_rate:e.unit_rate??e.daily_rate,overtime_rate:e.overtime_rate??e.unit_rate??e.daily_rate,ownership_type:eqOwnership(e)};
+ const spec={driver_name:$('logDriverName').value.trim(),regular_hours:hours,overtime_hours:Number($('logOvertime').value||0),downtime_hours:Number($('logDowntime').value||0),gravel_trips:gravelTrips,gravel_trip_price:canSeeMoney()?Number($('logGravelPrice').value||gravelTripPriceDefault):gravelTripPriceDefault,gravel_material_price:canSeeMoney()?Number($('logGravelMaterialPrice').value||0):0,soil_trips:soilTrips,soil_trip_price:canSeeMoney()?Number($('logSoilPrice').value||soilTripPriceDefault):soilTripPriceDefault,soil_material_price:canSeeMoney()?Number($('logSoilMaterialPrice').value||0):0,...materialFields,attachment_photo:logPhotoData,gps_location:$('logGps').value.trim(),calc_mode:'spec',billing_unit:e.billing_unit||'day',unit_rate:e.unit_rate??e.daily_rate,overtime_rate:overtimeRateFor(e.daily_rate),ownership_type:eqOwnership(e)};
  if(editingLogId){const l=DB.logs.find(x=>x.id===editingLogId);if(!l||!canEditLog(l)){cancelEditLog();return;}
   if(!isOwner()){const before=logSummary(l);
    l.pending_edit={equipment_id:e.id,site_id:site,work_date:date,hours,idle_hours:Number($('logIdle').value||0),meter_start:meterStart,meter_end:meterEnd,status:$('logStatus').value,notes:$('logNotes').value.trim(),late_reason:isLate?lateReason:'',...spec};
@@ -901,6 +943,62 @@ $('reportTo').onchange=e=>{if(e.target.value){customTo=e.target.value;reportType
 $('prevWeek').onclick=()=>shiftPeriod(-1);
 $('nextWeek').onclick=()=>shiftPeriod(1);
 $('thisWeek').onclick=()=>{reportAnchor=new Date();const r=reportType==='custom'?{from:iso(satOf(new Date())),to:iso(addDays(satOf(new Date()),6))}:null;if(r){customFrom=r.from;customTo=r.to;}renderOwners();renderReport();renderAccount();};
+
+// ===== قسم التقارير الأسبوعية المحفوظة: نفس التقرير المطبوع =====
+let selectedWeeklyReportId='';
+function canWeeklyReports(){return !!me&&me.role!=='supervisor'&&me.role!=='contractor'&&hasPerm('report');}
+function reportSummaryText(d=reportData()){
+ return [t('weeklyReport')+' — '+periodLabel()+(reportProjectId?' — مشروع: '+selectedReportSiteText(d):''),
+  ...d.groups.map(g=>g.owner.name+' ('+t('site')+': '+g.sites.join('، ')+' · شروط الدفع: '+paymentTerms(g.owner)+'): '+money(g.total)+' '+t('sar')+((g.gravel||g.soil)?' · ردود بحص '+money(g.gravel)+' · ردود تراب '+money(g.soil)+' · مادة '+money(g.materialAmount)+' · نقل '+money(g.transportAmount)+' '+t('sar'):'')),
+  ...d.materialAccounts.map(x=>'حساب المواد — '+x.name+' — شروط الدفع: '+x.payment_terms+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة المادة '+money(x.materialAmount)+' '+t('sar')),
+  ...d.transportAccounts.map(x=>'حساب النقل — '+(x.type==='equipment_owner'?'صاحب المعدات '+x.name:'غيره '+x.name)+' — شروط الدفع: '+x.payment_terms+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة النقل '+money(x.transportAmount)+' '+t('sar')),
+  ...weeklyEntriesInRange(periodRange()).filter(x=>x.logs_count>0||x.subtotal!==0).map(weeklyEntryText),
+  t('grand')+': '+money(d.grand)+' '+t('sar')].join('\n');
+}
+function hashText(str){let h=5381;for(let i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))>>>0;return h.toString(16)+'-'+str.length;}
+function weeklyReportSnapshot(){
+ if(reportType!=='week')return null;
+ const d=reportData(),r=periodRange(),html=reportHTML(),rows=excelRows(),summary=reportSummaryText(d);
+ return {id:'weekly-report-'+r.from+'-'+(reportProjectId||'all'),week_start:r.from,week_end:r.to,project_id:reportProjectId||'',project_name:reportProjectId?(siteById(reportProjectId)?.name||''):'كل المشاريع',title:'التقرير الأسبوعي لليوميات — '+r.from+' ← '+r.to+(reportProjectId?' — '+(siteById(reportProjectId)?.name||''):' — كل المشاريع'),html,excel_rows:rows,summary,grand_total:Number(d.grand.toFixed(2)),logs_count:d.logsCount,content_hash:hashText(html+JSON.stringify(rows)+summary)};
+}
+function saveWeeklyReportSnapshot(reason='manual'){
+ if(!canWeeklyReports()||reportType!=='week')return false;
+ const snap=weeklyReportSnapshot();if(!snap)return false;
+ if(reason==='auto'&&snap.logs_count===0)return false;
+ const existing=(DB.weeklyReports||[]).find(x=>x.id===snap.id);
+ if(existing&&existing.content_hash===snap.content_hash)return true;
+ const now=new Date().toISOString();
+ const record={...snap,version:Number(existing?.version||0)+1,created_at:existing?.created_at||now,updated_at:now,saved_by:nameTitle(me),save_reason:reason};
+ DB.weeklyReports=existing?DB.weeklyReports.map(x=>x.id===snap.id?record:x):[...(DB.weeklyReports||[]),record];
+ selectedWeeklyReportId=snap.id;
+ audit('حفظ التقرير الأسبوعي في قسم التقارير الأسبوعية: '+snap.week_start+' ← '+snap.week_end+' — '+snap.project_name);
+ save();renderWeeklyReports();
+ if($('reportMsg')&&reason!=='auto')$('reportMsg').textContent='اتحفظ نفس التقرير في قسم التقارير الأسبوعية';
+ return true;
+}
+function sanitizeReportHTML(html){
+ const doc=new DOMParser().parseFromString(String(html||''),'text/html');
+ doc.querySelectorAll('script,iframe,object,embed,link,meta,form,base').forEach(e=>e.remove());
+ doc.querySelectorAll('*').forEach(e=>{[...e.attributes].forEach(a=>{const n=a.name.toLowerCase(),v=String(a.value||'').trim().toLowerCase();if(n.startsWith('on')||((n==='href'||n==='src')&&v.startsWith('javascript:')))e.removeAttribute(a.name);});});
+ return doc.body.innerHTML;
+}
+function selectedWeeklyReport(){return (DB.weeklyReports||[]).find(x=>x.id===selectedWeeklyReportId)||null;}
+function renderWeeklyReports(){
+ const list=$('weeklyReportsList');if(!list)return;
+ const projectSel=$('weeklyReportProject'),keep=projectSel.value;
+ const projectNames=[...new Map([...DB.sites.map(x=>[x.id,x.name]),...(DB.weeklyReports||[]).filter(x=>x.project_id).map(x=>[x.project_id,x.project_name])]).entries()];
+ projectSel.innerHTML='<option value="">كل المشاريع</option>'+projectNames.map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
+ projectSel.value=projectNames.some(([id])=>id===keep)?keep:'';
+ const q=($('weeklyReportSearch').value||'').trim(),pid=projectSel.value;
+ const rows=[...(DB.weeklyReports||[])].filter(x=>(!pid||x.project_id===pid)&&(!q||JSON.stringify([x.week_start,x.week_end,x.project_name,x.title]).includes(q)))
+  .sort((a,b)=>b.week_start.localeCompare(a.week_start)||String(a.project_name).localeCompare(String(b.project_name)));
+ if(!rows.some(x=>x.id===selectedWeeklyReportId))selectedWeeklyReportId=rows[0]?.id||'';
+ list.innerHTML=rows.map(x=>`<div><strong>${esc(x.title||('التقرير الأسبوعي '+x.week_start))}</strong> <span class="chip">${x.id===selectedWeeklyReportId?'مفتوح':'محفوظ'}</span><br><span class="muted">الأسبوع: ${esc(x.week_start)} ← ${esc(x.week_end)} · المشروع: ${esc(x.project_name||'كل المشاريع')} · ${money(x.logs_count||0)} يومية · الإجمالي ${money(x.grand_total||0)} ${t('sar')}<br>آخر حفظ: ${esc(String(x.updated_at||'').slice(0,16).replace('T',' '))}${x.saved_by?' بواسطة '+esc(x.saved_by):''} · نسخة ${money(x.version||1)}</span><div class="row" style="margin-top:6px"><button class="secondary" data-open-weekly-report="${esc(x.id)}">فتح التقرير المحفوظ</button></div></div>`).join('')||'<div class="empty-state">لا توجد تقارير أسبوعية محفوظة بعد. افتح التقرير الأسبوعي واطبعه أو احفظه، وهيظهر هنا.</div>';
+ document.querySelectorAll('[data-open-weekly-report]').forEach(b=>b.onclick=()=>{selectedWeeklyReportId=b.dataset.openWeeklyReport;renderWeeklyReports();$('weeklyReportDetail').scrollIntoView({behavior:'smooth',block:'start'});});
+ const rec=selectedWeeklyReport();
+ $('weeklyReportDetail').classList.toggle('hidden',!rec);
+ if(rec){$('weeklyReportArea').innerHTML=sanitizeReportHTML(rec.html);$('weeklyReportDelete').classList.toggle('hidden',!isOwner());}
+}
 function excelRows(){
  const d=reportData(),rows=[
   ...(companyLogo?[{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''},{style:'logo',merge:true,text:''}]:[]),
@@ -908,30 +1006,36 @@ function excelRows(){
   {style:'sub',merge:true,text:`${t('weeklyReport')} — ${periodLabel()}${reportProjectId?' — مشروع: '+selectedReportSiteText(d):''}`},
   {style:'header',cells:[t('equipment'),t('site'),t('workHours'),t('days'),t('idleHours'),'ردود بحص','ردود تراب','الردود: مادة / نقل',t('rate'),'المستحق لصاحب المعدة ('+t('sar')+')']}];
  const add=(title,groups,total)=>{if(!groups.length)return;rows.push({style:'section',merge:true,text:title});
-  groups.forEach(g=>{rows.push({style:'owner',merge:true,text:g.owner.name});
+  groups.forEach(g=>{rows.push({style:'owner',merge:true,text:g.owner.name+' — شروط الدفع: '+paymentTerms(g.owner)});
    g.eqs.forEach(x=>rows.push({style:'data',cells:[x.eq.name+(x.logs>1?' ×'+x.logs:''),x.sites.join('، ')+' · '+[...x.materialAccounts.map(a=>'مورد: '+a.name),...x.transportAccounts.map(a=>'نقل: '+(a.type==='equipment_owner'?'صاحب المعدات ('+a.name+')':'غيره ('+a.name+')'))].join(' · '),x.hours,Number(x.days.toFixed(3)),x.idle,x.gravel,x.soil,Number(x.materialAmount.toFixed(2))+' / '+Number(x.transportAmount.toFixed(2)),x.eq.daily_rate,Number(x.amount.toFixed(2))]}));
    rows.push({style:'subtotal',cells:[t('ownerTotal')+' '+g.owner.name,g.sites.join('، '),g.hours,Number((g.hours/8).toFixed(3)),g.idle,g.gravel,g.soil,Number(g.materialAmount.toFixed(2))+' / '+Number(g.transportAmount.toFixed(2)),'',Number(g.total.toFixed(2))]});});
   rows.push({style:'sectionTotal',cells:[t('sectionTotal'),'','','','','','','','',Number(total.toFixed(2))]});};
  add(t('mainSection'),d.main,d.mainTotal);add(t('separateSection'),d.sep,d.sepTotal);
- if(d.materialAccounts.length){rows.push({style:'section',merge:true,text:'حساب المواد حسب المورد'});d.materialAccounts.forEach(x=>rows.push({style:'data',cells:[x.name,x.logs+' يومية','','','',x.gravel,x.soil,Number(x.materialAmount.toFixed(2)),'',Number(x.materialAmount.toFixed(2))]}));}
- if(d.transportAccounts.length){rows.push({style:'section',merge:true,text:'حساب النقل حسب الناقل'});d.transportAccounts.forEach(x=>rows.push({style:'data',cells:[(x.type==='equipment_owner'?'صاحب المعدات — ':'غيره — ')+x.name,x.logs+' يومية','','','',x.gravel,x.soil,Number(x.transportAmount.toFixed(2)),'',Number(x.transportAmount.toFixed(2))]}));}
+ if(d.materialAccounts.length){rows.push({style:'section',merge:true,text:'حساب المواد حسب المورد'});d.materialAccounts.forEach(x=>rows.push({style:'data',cells:[x.name+' — شروط الدفع: '+x.payment_terms,x.logs+' يومية','','','',x.gravel,x.soil,Number(x.materialAmount.toFixed(2)),'',Number(x.materialAmount.toFixed(2))]}));}
+ if(d.transportAccounts.length){rows.push({style:'section',merge:true,text:'حساب النقل حسب الناقل'});d.transportAccounts.forEach(x=>rows.push({style:'data',cells:[(x.type==='equipment_owner'?'صاحب المعدات — ':'غيره — ')+x.name+' — شروط الدفع: '+x.payment_terms,x.logs+' يومية','','','',x.gravel,x.soil,Number(x.transportAmount.toFixed(2)),'',Number(x.transportAmount.toFixed(2))]}));}
+ const entries=weeklyEntriesInRange(periodRange()).filter(x=>x.logs_count>0||x.subtotal!==0);if(entries.length){rows.push({style:'section',merge:true,text:'القيود الأسبوعية التلقائية لمستخلصات الموردين / أصحاب المعدات'});entries.forEach(x=>rows.push({style:'data',cells:[x.supplier_name,x.week_start+' ← '+x.week_end+' — شروط الدفع: '+x.payment_terms+' — '+weeklyEntryStatus(x),x.logs_count,x.hours,'',x.gravel_trips,x.soil_trips,Number(x.material_amount.toFixed(2))+' / '+Number(x.transport_amount.toFixed(2)),'',Number(x.total_amount.toFixed(2))]}));}
  rows.push({style:'data',cells:['مواد موردين آخرين + نقل آخرين','','','','','','','',Number((d.externalMaterialAmount+d.externalTransportAmount).toFixed(2)),'',Number((d.externalMaterialAmount+d.externalTransportAmount).toFixed(2)) ]});
  rows.push({style:'grand',cells:[t('grand'),'','','','','','','','',Number(d.grand.toFixed(2))]});
  rows.push({style:'data',cells:[t('prepared'),'','','','','',t('approvedBy'),'']});
  return rows;
 }
-$('exportXlsx').onclick=()=>{const r=periodRange();ReportExport.xlsx('equipment-report-'+r.from+'_'+r.to+'.xlsx',t('weeklyReport'),[30,28,14,12,14,14,14,16,14,18],excelRows(),companyLogo?{dataUrl:companyLogo,width:companyLogoDims?.w,height:companyLogoDims?.h}:null);$('reportMsg').textContent=t('saved');};
-$('exportPdf').onclick=()=>ReportExport.pdfOrPrint('reportCard');
-$('printReport').onclick=()=>ReportExport.pdfOrPrint('reportCard');
+$('exportXlsx').onclick=()=>{saveWeeklyReportSnapshot('excel');const r=periodRange();ReportExport.xlsx('equipment-report-'+r.from+'_'+r.to+'.xlsx',t('weeklyReport'),[30,28,14,12,14,14,14,16,14,18],excelRows(),companyLogo?{dataUrl:companyLogo,width:companyLogoDims?.w,height:companyLogoDims?.h}:null);$('reportMsg').textContent=t('saved');};
+$('exportPdf').onclick=()=>{saveWeeklyReportSnapshot('pdf');ReportExport.pdfOrPrint('reportCard');};
+$('printReport').onclick=()=>{saveWeeklyReportSnapshot('print');ReportExport.pdfOrPrint('reportCard');};
 $('copySummary').onclick=async()=>{
- const d=reportData(),txt=[t('weeklyReport')+' — '+periodLabel()+(reportProjectId?' — مشروع: '+selectedReportSiteText(d):''),
-  ...d.groups.map(g=>g.owner.name+' ('+t('site')+': '+g.sites.join('، ')+'): '+money(g.total)+' '+t('sar')+((g.gravel||g.soil)?' · ردود بحص '+money(g.gravel)+' · ردود تراب '+money(g.soil)+' · مادة '+money(g.materialAmount)+' · نقل '+money(g.transportAmount)+' '+t('sar'):'' )),
-  ...d.materialAccounts.map(x=>'حساب المواد — '+x.name+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة المادة '+money(x.materialAmount)+' '+t('sar')),
-  ...d.transportAccounts.map(x=>'حساب النقل — '+(x.type==='equipment_owner'?'صاحب المعدات '+x.name:'غيره '+x.name)+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة النقل '+money(x.transportAmount)+' '+t('sar')),
-  t('grand')+': '+money(d.grand)+' '+t('sar')].join('\n');
- try{await navigator.clipboard.writeText(txt);}catch(e){}
+ saveWeeklyReportSnapshot('copy');
+ try{await navigator.clipboard.writeText(reportSummaryText());}catch(e){}
  $('reportMsg').textContent=t('copied');
 };
+$('saveWeeklyReport').onclick=()=>{if(reportType!=='week'){$('reportMsg').textContent='اختر فترة الأسبوع الأول عشان يتحفظ في التقارير الأسبوعية';return;}saveWeeklyReportSnapshot('manual');};
+$('openWeeklyReports').onclick=()=>{renderWeeklyReports();showTab('weeklyReports');};
+$('weeklyReportSearch').oninput=renderWeeklyReports;
+$('weeklyReportProject').onchange=renderWeeklyReports;
+$('weeklyReportExcel').onclick=()=>{const r=selectedWeeklyReport();if(!r)return;ReportExport.xlsx('weekly-report-'+r.week_start+'_'+r.week_end+'.xlsx','التقرير الأسبوعي',[30,28,14,12,14,14,14,16,14,18],r.excel_rows||[],companyLogo?{dataUrl:companyLogo,width:companyLogoDims?.w,height:companyLogoDims?.h}:null);$('weeklyReportsMsg').textContent=t('saved');};
+$('weeklyReportPdf').onclick=()=>{if(selectedWeeklyReport())ReportExport.pdfOrPrint('weeklyReportsCard');};
+$('weeklyReportPrint').onclick=()=>{if(selectedWeeklyReport())ReportExport.pdfOrPrint('weeklyReportsCard');};
+$('weeklyReportCopy').onclick=async()=>{const r=selectedWeeklyReport();if(!r)return;try{await navigator.clipboard.writeText(r.summary||'');}catch(e){}$('weeklyReportsMsg').textContent=t('copied');};
+$('weeklyReportDelete').onclick=()=>{const r=selectedWeeklyReport();if(!r||!isOwner())return;if(!confirm('حذف التقرير الأسبوعي المحفوظ '+r.week_start+' ← '+r.week_end+'؟'))return;DB.weeklyReports=DB.weeklyReports.filter(x=>x.id!==r.id);selectedWeeklyReportId='';audit('حذف تقرير أسبوعي محفوظ: '+r.week_start+' ← '+r.week_end);save();renderWeeklyReports();};
 
 function shiftStatement(dir){
  if(stmtType==='day')stmtAnchor=addDays(stmtAnchor,dir);
@@ -957,10 +1061,11 @@ $('stmtExportPdf').onclick=()=>{if(hasPerm('statement'))ReportExport.pdfOrPrint(
 $('stmtPrint').onclick=()=>{if(hasPerm('statement'))ReportExport.pdfOrPrint('stmtCard');};
 $('stmtCopy').onclick=async()=>{
  if(!hasPerm('statement')||!canSeeMoney())return;
- const d=statementData(),txt=[t('statement')+' — '+(d.owner?.name||'')+' — '+statementLabel()+(stmtProjectId?' — مشروع: '+(siteById(stmtProjectId)?.name||''):''),
+ const d=statementData(),txt=[t('statement')+' — '+(d.owner?.name||'')+' — شروط الدفع: '+paymentTerms(d.owner)+' — '+statementLabel()+(stmtProjectId?' — مشروع: '+(siteById(stmtProjectId)?.name||''):''),
   ...d.rows.map(x=>x.date+' · '+x.equipment+(x.count>1?' ×'+x.count:'')+' · '+t('site')+': '+x.site+' · '+money(x.hours)+' '+t('hours')+' ('+money(x.days)+' '+t('days')+')'+((x.gravel||x.soil)?' · ردود بحص '+money(x.gravel)+' · ردود تراب '+money(x.soil)+' · مورد المواد: '+x.supplier.name+' · النقل: '+(x.transporter.type==='equipment_owner'?'صاحب المعدات ('+x.transporter.name+')':'غيره ('+x.transporter.name+')')+' · مادة '+money(x.materialAmount)+' · نقل '+money(x.transportAmount)+' '+t('sar'):'')+' · '+t('rate')+' '+money(x.rate)+' · '+money(x.amount)+' '+t('sar')),
-  ...d.materialAccounts.map(x=>'حساب المواد باسم المورد '+x.name+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة المادة '+money(x.materialAmount)+' '+t('sar')),
-  ...d.transportAccounts.map(x=>'حساب النقل '+(x.type==='equipment_owner'?'صاحب المعدات ':'غيره ')+x.name+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة النقل '+money(x.transportAmount)+' '+t('sar')),
+  ...d.materialAccounts.map(x=>'حساب المواد باسم المورد '+x.name+' — شروط الدفع: '+x.payment_terms+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة المادة '+money(x.materialAmount)+' '+t('sar')),
+  ...d.transportAccounts.map(x=>'حساب النقل '+(x.type==='equipment_owner'?'صاحب المعدات ':'غيره ')+x.name+' — شروط الدفع: '+x.payment_terms+': بحص '+money(x.gravel)+' · تراب '+money(x.soil)+' · قيمة النقل '+money(x.transportAmount)+' '+t('sar')),
+  ...(d.owner?weeklyEntriesInRange(d.range,d.owner.id).map(weeklyEntryText):[]),
   'مواد وردها لمعدات أخرى: '+money(d.materialCredit)+' '+t('sar'),'نقل لمعدات أخرى: '+money(d.transportCredit)+' '+t('sar'),'الصافي قبل الضريبة: '+money(d.total)+' '+t('sar'),'ضريبة القيمة المضافة 15%: '+money(d.vat)+' '+t('sar'),'الإجمالي شامل الضريبة: '+money(d.totalWithVat)+' '+t('sar')].join('\n');
  try{await navigator.clipboard.writeText(txt);}catch(e){}
  $('stmtMsg').textContent=t('copied');
@@ -1092,7 +1197,7 @@ $('resetPinBtn').onclick=async()=>{
 if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{});}
 setInterval(()=>{if(me)renderHome();},30000);
 applyLang();
-window.__eqTest={get DB(){return DB;},loginAs,displayTitle,nameTitle,JOB_TITLES,reportData,reportHTML,siteLogCounts,siteCountText,materialSupplier,materialTransporter,materialAccountRows,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,isDualLog,isAutoApprovedRecorder,canEditLog,startEditLog,isSystemAdmin,pendingEditInfo,approvalSlot,canApproveLog,dualInfo,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,isAccountant,canSeeMoney,mySiteIds,logCalc,canLateOver48,lateOver48Blocked,setReportProject:id=>{reportProjectId=id||'';renderReport();},setStatementProject:id=>{stmtProjectId=id||'';renderStatement();},excelRows,statementData,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},statementData,statementExcelRows,statementRange,renderStatement,setStatement:(type,from,to,anchor,ownerId)=>{stmtType=type;if(from)stmtCustomFrom=from;if(to)stmtCustomTo=to;if(anchor)stmtAnchor=anchor;if(ownerId&&!isContractor())stmtOwnerId=ownerId;renderStatement();},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
+window.__eqTest={get DB(){return DB;},loginAs,displayTitle,nameTitle,JOB_TITLES,reportData,reportHTML,siteLogCounts,siteCountText,materialSupplier,materialTransporter,materialAccountRows,visibleOwners,visibleEquipment,visibleLogs,contractorWeekRange,renderContractorWeek,canApproveLate,isDualLog,isAutoApprovedRecorder,canEditLog,startEditLog,isSystemAdmin,pendingEditInfo,approvalSlot,canApproveLog,dualInfo,setContractorWeek:d=>{contractorWeekStart=satOf(d);renderContractorWeek();},hasPerm,isAccountant,canSeeMoney,mySiteIds,logCalc,canLateOver48,lateOver48Blocked,setReportProject:id=>{reportProjectId=id||'';renderReport();},setStatementProject:id=>{stmtProjectId=id||'';renderStatement();},excelRows,statementData,periodRange,periodLabel,setWeek:d=>{weekStart=satOf(d);},setPeriod:(type,from,to,anchor)=>{reportType=type;if(from)customFrom=from;if(to)customTo=to;if(anchor)reportAnchor=anchor;renderOwners();renderReport();renderAccount();},get reportType(){return reportType;},get logo(){return companyLogo;},setLogo:(d,w,h)=>{companyLogo=d||'';companyLogoDims=w&&h?{w,h}:null;applyLogo();if(me){renderReport();renderDrivers();}},statementData,statementExcelRows,statementRange,renderStatement,paymentTerms,overtimeRateFor,computeWeeklyEntry,weeklyEntriesInRange,canWeeklyReports,saveWeeklyReportSnapshot,renderWeeklyReports,reportSummaryText,setStatement:(type,from,to,anchor,ownerId)=>{stmtType=type;if(from)stmtCustomFrom=from;if(to)stmtCustomTo=to;if(anchor)stmtAnchor=anchor;if(ownerId&&!isContractor())stmtOwnerId=ownerId;renderStatement();},driverReportData,driversExcelRows,drvPeriodRange,setDrvPeriod:(type,from,to,anchor)=>{drvReportType=type;if(from)drvCustomFrom=from;if(to)drvCustomTo=to;if(anchor)drvAnchor=anchor;renderDrivers();}};
 })();
 
 /* زر إظهار/إخفاء كلمة المرور (عين) لكل حقول كلمة المرور، بما فيها الديناميكية */

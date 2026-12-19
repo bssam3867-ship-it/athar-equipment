@@ -496,3 +496,5 @@ table.report th{background:#17304d}
 .log-date{border-top:1px solid #ffffff14;padding:10px 0}
 .log-owner{margin:8px 0 8px 8px;padding:8px 10px;border-inline-start:3px solid var(--amber,#f5a623);background:#ffffff06;border-radius:10px}
 .log-entry{border-top:1px solid #ffffff10;padding:9px 0;line-height:1.8}
+
+@media print{body.printing #weeklyReportsCard.print-target>#weeklyReportDetail{display:block!important}}

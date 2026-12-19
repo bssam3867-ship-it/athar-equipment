@@ -173,7 +173,7 @@ on conflict (id) do nothing;
 alter table public.owners add column if not exists contact_person text not null default '';
 alter table public.owners add column if not exists phone text not null default '';
 alter table public.owners add column if not exists vat_number text not null default '';
-alter table public.owners add column if not exists payment_terms text not null default 'شهري';
+alter table public.owners add column if not exists payment_terms text not null default 'أسبوعي';
 alter table public.owners add column if not exists notes text not null default '';
 alter table public.sites add column if not exists city_district text not null default '';
 alter table public.sites add column if not exists gps_coordinates text not null default '';
@@ -189,7 +189,7 @@ alter table public.equipment add column if not exists monthly_target_hours numer
 alter table public.equipment add column if not exists current_meter numeric not null default 0;
 alter table public.equipment add column if not exists last_maintenance_meter numeric not null default 0;
 alter table public.equipment add column if not exists equipment_status text not null default 'working';
-update public.equipment e set unit_rate=coalesce(unit_rate,daily_rate), overtime_rate=coalesce(overtime_rate,unit_rate,daily_rate),
+update public.equipment e set unit_rate=coalesce(unit_rate,daily_rate), overtime_rate=daily_rate/8,
  ownership_type=case when exists(select 1 from public.owners o where o.id=e.owner_id and o.name='الشركة') then 'company' else ownership_type end;
 create unique index if not exists equipment_plate_serial_unique on public.equipment(plate_serial) where plate_serial<>'';
 alter table public.logs add column if not exists driver_name text not null default '';
@@ -216,7 +216,7 @@ alter table public.logs add column if not exists unit_rate numeric;
 alter table public.logs add column if not exists overtime_rate numeric;
 alter table public.logs add column if not exists ownership_type text not null default 'rented';
 -- لا أعمدة ديزل: ردود البحص/التراب فقط. أي أعمدة ديزل تاريخية في قاعدة قائمة تفضل من غير حذف ولا استخدام.
-update public.logs set regular_hours=coalesce(regular_hours,hours), downtime_hours=coalesce(downtime_hours,idle_hours), unit_rate=coalesce(unit_rate,daily_rate), overtime_rate=coalesce(overtime_rate,unit_rate,daily_rate);
+update public.logs set regular_hours=coalesce(regular_hours,hours), downtime_hours=coalesce(downtime_hours,idle_hours), unit_rate=coalesce(unit_rate,daily_rate), overtime_rate=daily_rate/8;
 alter table public.company_profile add column if not exists gravel_trip_price numeric not null default 120;
 alter table public.company_profile add column if not exists soil_trip_price numeric not null default 90;
 alter table public.profiles add column if not exists site_ids text[] not null default '{}';
@@ -251,15 +251,297 @@ as $$
   )
 $$;
 
+
+-- ===== شروط الدفع أسبوعي + قيد أسبوعي تلقائي لكل مورد + أرشيف التقارير الأسبوعية =====
+-- اليوم 8 ساعات: سعر ساعة الإضافي تلقائيًا = سعر يوم المعدة ÷ 8.
+alter table public.owners add column if not exists payment_terms text not null default 'أسبوعي';
+alter table public.owners alter column payment_terms set default 'أسبوعي';
+update public.owners set payment_terms='أسبوعي' where payment_terms is distinct from 'أسبوعي';
+update public.equipment set overtime_rate=daily_rate/8 where overtime_rate is distinct from daily_rate/8;
+update public.logs set overtime_rate=daily_rate/8 where overtime_rate is distinct from daily_rate/8;
+
+create table if not exists public.supplier_weekly_entries (
+  id text primary key,
+  entry_no text not null unique,
+  owner_id text not null references public.owners(id) on delete cascade,
+  supplier_name text not null,
+  week_start date not null,
+  week_end date not null,
+  payment_terms text not null default 'أسبوعي',
+  equipment_amount numeric not null default 0,
+  material_amount numeric not null default 0,
+  transport_amount numeric not null default 0,
+  subtotal numeric not null default 0,
+  vat_amount numeric not null default 0,
+  total_amount numeric not null default 0,
+  logs_count int not null default 0,
+  gravel_trips numeric not null default 0,
+  soil_trips numeric not null default 0,
+  hours numeric not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(owner_id, week_start),
+  check (week_end = week_start + 6)
+);
+create index if not exists supplier_weekly_entries_week_idx on public.supplier_weekly_entries(week_start desc, owner_id);
+alter table public.supplier_weekly_entries enable row level security;
+
+create table if not exists public.weekly_reports (
+  id text primary key,
+  week_start date not null,
+  week_end date not null,
+  project_id text not null default '',
+  project_name text not null default 'كل المشاريع',
+  title text not null,
+  html text not null,
+  excel_rows jsonb not null default '[]'::jsonb,
+  summary text not null default '',
+  grand_total numeric not null default 0,
+  logs_count int not null default 0,
+  content_hash text not null default '',
+  version int not null default 1,
+  saved_by text not null default '',
+  save_reason text not null default 'manual',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(week_start, project_id),
+  check (week_end = week_start + 6),
+  check (length(html) > 0)
+);
+create index if not exists weekly_reports_week_idx on public.weekly_reports(week_start desc, project_id);
+alter table public.weekly_reports enable row level security;
+
+create or replace function public.refresh_weekly_supplier_entries()
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  with calc as (
+    select
+      l.id as log_id,
+      (l.work_date - (((extract(dow from l.work_date)::int + 1) % 7)))::date as week_start,
+      e.owner_id as equipment_owner_id,
+      case when coalesce(l.material_supplier_id,'') <> '' then l.material_supplier_id
+           when coalesce(l.material_supplier_name,'') = '' then e.owner_id else null end as supplier_owner_id,
+      case when coalesce(l.material_transporter_type,'equipment_owner') <> 'other' then e.owner_id
+           when coalesce(l.material_transporter_id,'') <> '' then l.material_transporter_id else null end as transporter_owner_id,
+      case when coalesce(l.calc_mode,'legacy') <> 'spec'
+        then (coalesce(l.hours,0)/8)*l.daily_rate + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
+        else (case coalesce(l.billing_unit,e.billing_unit,'day')
+                when 'hour' then coalesce(l.regular_hours,l.hours,0)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate)
+                when 'month' then coalesce(l.unit_rate,e.unit_rate,l.daily_rate)/30
+                else coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
+             + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
+      end as gross,
+      coalesce(l.gravel_trips,0)*least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0))
+        + coalesce(l.soil_trips,0)*least(greatest(coalesce(l.soil_material_price,0),0),greatest(coalesce(l.soil_trip_price,90),0)) as material_amount,
+      coalesce(l.gravel_trips,0)*(greatest(coalesce(l.gravel_trip_price,120),0)-least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0)))
+        + coalesce(l.soil_trips,0)*(greatest(coalesce(l.soil_trip_price,90),0)-least(greatest(coalesce(l.soil_material_price,0),0),greatest(coalesce(l.soil_trip_price,90),0))) as transport_amount,
+      coalesce(l.gravel_trips,0) as gravel_trips,
+      coalesce(l.soil_trips,0) as soil_trips,
+      coalesce(l.hours,0) as hours
+    from public.logs l
+    join public.equipment e on e.id=l.equipment_id
+    where l.approval_status='approved'
+  ), contributions as (
+    select equipment_owner_id as owner_id, week_start, log_id, gross as equipment_amount, 0::numeric as material_amount, 0::numeric as transport_amount from calc
+    union all
+    select supplier_owner_id, week_start, log_id, 0, material_amount, 0 from calc
+      where supplier_owner_id is not null and exists(select 1 from public.owners o where o.id=calc.supplier_owner_id)
+    union all
+    select transporter_owner_id, week_start, log_id, 0, 0, transport_amount from calc
+      where transporter_owner_id is not null and exists(select 1 from public.owners o where o.id=calc.transporter_owner_id)
+  ), amounts as (
+    select owner_id, week_start,
+      sum(equipment_amount) as equipment_amount,
+      sum(material_amount) as material_amount,
+      sum(transport_amount) as transport_amount
+    from contributions group by owner_id, week_start
+  ), owner_logs as (
+    select distinct owner_id, week_start, log_id from contributions
+  ), log_stats as (
+    select ol.owner_id, ol.week_start, count(*)::int as logs_count,
+      coalesce(sum(c.gravel_trips),0) as gravel_trips,
+      coalesce(sum(c.soil_trips),0) as soil_trips,
+      coalesce(sum(case when c.equipment_owner_id=ol.owner_id then c.hours else 0 end),0) as hours
+    from owner_logs ol join calc c on c.log_id=ol.log_id and c.week_start=ol.week_start
+    group by ol.owner_id, ol.week_start
+  ), weeks as (
+    select distinct week_start from calc
+    union
+    select (current_date - (((extract(dow from current_date)::int + 1) % 7)))::date
+  ), desired as (
+    select
+      'weekly-'||o.id||'-'||w.week_start::text as id,
+      'WK-'||to_char(w.week_start,'YYYYMMDD')||'-'||o.id as entry_no,
+      o.id as owner_id, o.name as supplier_name,
+      w.week_start, (w.week_start+6)::date as week_end,
+      coalesce(nullif(trim(o.payment_terms),''),'أسبوعي') as payment_terms,
+      coalesce(a.equipment_amount,0) as equipment_amount,
+      coalesce(a.material_amount,0) as material_amount,
+      coalesce(a.transport_amount,0) as transport_amount,
+      coalesce(a.equipment_amount,0)+coalesce(a.material_amount,0)+coalesce(a.transport_amount,0) as subtotal,
+      coalesce(ls.logs_count,0) as logs_count,
+      coalesce(ls.gravel_trips,0) as gravel_trips,
+      coalesce(ls.soil_trips,0) as soil_trips,
+      coalesce(ls.hours,0) as hours
+    from public.owners o
+    cross join weeks w
+    left join amounts a on a.owner_id=o.id and a.week_start=w.week_start
+    left join log_stats ls on ls.owner_id=o.id and ls.week_start=w.week_start
+  )
+  delete from public.supplier_weekly_entries e
+  where not exists(select 1 from desired d where d.owner_id=e.owner_id and d.week_start=e.week_start);
+
+  with calc as (
+    select
+      l.id as log_id,
+      (l.work_date - (((extract(dow from l.work_date)::int + 1) % 7)))::date as week_start,
+      e.owner_id as equipment_owner_id,
+      case when coalesce(l.material_supplier_id,'') <> '' then l.material_supplier_id
+           when coalesce(l.material_supplier_name,'') = '' then e.owner_id else null end as supplier_owner_id,
+      case when coalesce(l.material_transporter_type,'equipment_owner') <> 'other' then e.owner_id
+           when coalesce(l.material_transporter_id,'') <> '' then l.material_transporter_id else null end as transporter_owner_id,
+      case when coalesce(l.calc_mode,'legacy') <> 'spec'
+        then (coalesce(l.hours,0)/8)*l.daily_rate + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
+        else (case coalesce(l.billing_unit,e.billing_unit,'day')
+                when 'hour' then coalesce(l.regular_hours,l.hours,0)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate)
+                when 'month' then coalesce(l.unit_rate,e.unit_rate,l.daily_rate)/30
+                else coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
+             + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
+      end as gross,
+      coalesce(l.gravel_trips,0)*least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0))
+        + coalesce(l.soil_trips,0)*least(greatest(coalesce(l.soil_material_price,0),0),greatest(coalesce(l.soil_trip_price,90),0)) as material_amount,
+      coalesce(l.gravel_trips,0)*(greatest(coalesce(l.gravel_trip_price,120),0)-least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0)))
+        + coalesce(l.soil_trips,0)*(greatest(coalesce(l.soil_trip_price,90),0)-least(greatest(coalesce(l.soil_material_price,0),0),greatest(coalesce(l.soil_trip_price,90),0))) as transport_amount,
+      coalesce(l.gravel_trips,0) as gravel_trips,
+      coalesce(l.soil_trips,0) as soil_trips,
+      coalesce(l.hours,0) as hours
+    from public.logs l
+    join public.equipment e on e.id=l.equipment_id
+    where l.approval_status='approved'
+  ), contributions as (
+    select equipment_owner_id as owner_id, week_start, log_id, gross as equipment_amount, 0::numeric as material_amount, 0::numeric as transport_amount from calc
+    union all
+    select supplier_owner_id, week_start, log_id, 0, material_amount, 0 from calc
+      where supplier_owner_id is not null and exists(select 1 from public.owners o where o.id=calc.supplier_owner_id)
+    union all
+    select transporter_owner_id, week_start, log_id, 0, 0, transport_amount from calc
+      where transporter_owner_id is not null and exists(select 1 from public.owners o where o.id=calc.transporter_owner_id)
+  ), amounts as (
+    select owner_id, week_start, sum(equipment_amount) as equipment_amount,
+      sum(material_amount) as material_amount, sum(transport_amount) as transport_amount
+    from contributions group by owner_id, week_start
+  ), owner_logs as (
+    select distinct owner_id, week_start, log_id from contributions
+  ), log_stats as (
+    select ol.owner_id, ol.week_start, count(*)::int as logs_count,
+      coalesce(sum(c.gravel_trips),0) as gravel_trips,
+      coalesce(sum(c.soil_trips),0) as soil_trips,
+      coalesce(sum(case when c.equipment_owner_id=ol.owner_id then c.hours else 0 end),0) as hours
+    from owner_logs ol join calc c on c.log_id=ol.log_id and c.week_start=ol.week_start
+    group by ol.owner_id, ol.week_start
+  ), weeks as (
+    select distinct week_start from calc
+    union
+    select (current_date - (((extract(dow from current_date)::int + 1) % 7)))::date
+  ), desired as (
+    select
+      'weekly-'||o.id||'-'||w.week_start::text as id,
+      'WK-'||to_char(w.week_start,'YYYYMMDD')||'-'||o.id as entry_no,
+      o.id as owner_id, o.name as supplier_name,
+      w.week_start, (w.week_start+6)::date as week_end,
+      coalesce(nullif(trim(o.payment_terms),''),'أسبوعي') as payment_terms,
+      coalesce(a.equipment_amount,0) as equipment_amount,
+      coalesce(a.material_amount,0) as material_amount,
+      coalesce(a.transport_amount,0) as transport_amount,
+      coalesce(a.equipment_amount,0)+coalesce(a.material_amount,0)+coalesce(a.transport_amount,0) as subtotal,
+      coalesce(ls.logs_count,0) as logs_count,
+      coalesce(ls.gravel_trips,0) as gravel_trips,
+      coalesce(ls.soil_trips,0) as soil_trips,
+      coalesce(ls.hours,0) as hours
+    from public.owners o
+    cross join weeks w
+    left join amounts a on a.owner_id=o.id and a.week_start=w.week_start
+    left join log_stats ls on ls.owner_id=o.id and ls.week_start=w.week_start
+  )
+  insert into public.supplier_weekly_entries(
+    id,entry_no,owner_id,supplier_name,week_start,week_end,payment_terms,
+    equipment_amount,material_amount,transport_amount,subtotal,vat_amount,total_amount,
+    logs_count,gravel_trips,soil_trips,hours,updated_at)
+  select id,entry_no,owner_id,supplier_name,week_start,week_end,payment_terms,
+    equipment_amount,material_amount,transport_amount,subtotal,subtotal*0.15,subtotal*1.15,
+    logs_count,gravel_trips,soil_trips,hours,now()
+  from desired
+  on conflict(owner_id, week_start) do update set
+    entry_no=excluded.entry_no, supplier_name=excluded.supplier_name, week_end=excluded.week_end,
+    payment_terms=excluded.payment_terms, equipment_amount=excluded.equipment_amount,
+    material_amount=excluded.material_amount, transport_amount=excluded.transport_amount,
+    subtotal=excluded.subtotal, vat_amount=excluded.vat_amount, total_amount=excluded.total_amount,
+    logs_count=excluded.logs_count, gravel_trips=excluded.gravel_trips,
+    soil_trips=excluded.soil_trips, hours=excluded.hours, updated_at=now();
+end $$;
+
+create or replace function public.default_weekly_payment_terms()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  if coalesce(trim(new.payment_terms),'')='' then new.payment_terms:='أسبوعي'; end if;
+  return new;
+end $$;
+drop trigger if exists owners_default_weekly_payment_terms on public.owners;
+create trigger owners_default_weekly_payment_terms
+before insert or update of payment_terms on public.owners
+for each row execute function public.default_weekly_payment_terms();
+
+create or replace function public.auto_overtime_rate()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.overtime_rate := new.daily_rate / 8;
+  return new;
+end $$;
+drop trigger if exists equipment_auto_overtime_rate on public.equipment;
+create trigger equipment_auto_overtime_rate
+before insert or update of daily_rate, overtime_rate on public.equipment
+for each row execute function public.auto_overtime_rate();
+drop trigger if exists logs_auto_overtime_rate on public.logs;
+create trigger logs_auto_overtime_rate
+before insert or update of daily_rate, overtime_rate on public.logs
+for each row execute function public.auto_overtime_rate();
+
+create or replace function public.refresh_weekly_entries_trigger()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  perform public.refresh_weekly_supplier_entries();
+  return null;
+end $$;
+drop trigger if exists owners_refresh_weekly_entries on public.owners;
+create trigger owners_refresh_weekly_entries
+after insert or update or delete on public.owners
+for each statement execute function public.refresh_weekly_entries_trigger();
+drop trigger if exists equipment_refresh_weekly_entries on public.equipment;
+create trigger equipment_refresh_weekly_entries
+after insert or update or delete on public.equipment
+for each statement execute function public.refresh_weekly_entries_trigger();
+drop trigger if exists logs_refresh_weekly_entries on public.logs;
+create trigger logs_refresh_weekly_entries
+after insert or update or delete on public.logs
+for each statement execute function public.refresh_weekly_entries_trigger();
+
+select public.refresh_weekly_supplier_entries();
+revoke all on function public.refresh_weekly_supplier_entries() from public, anon, authenticated;
+revoke all on function public.default_weekly_payment_terms() from public, anon, authenticated;
+revoke all on function public.auto_overtime_rate() from public, anon, authenticated;
+revoke all on function public.refresh_weekly_entries_trigger() from public, anon, authenticated;
+
 create or replace function public.get_state()
 returns jsonb
-language plpgsql stable security definer set search_path = public
+language plpgsql security definer set search_path = public
 as $$
 declare
   me public.profiles;
   can_money boolean;
   can_drivers boolean;
-  can_owners boolean; can_projects boolean; can_logs boolean; can_report boolean; can_statement boolean; can_approvals boolean; can_equipment_data boolean;
+  can_owners boolean; can_projects boolean; can_logs boolean; can_report boolean; can_statement boolean; can_approvals boolean; can_equipment_data boolean; can_weekly_reports boolean;
   result jsonb;
 begin
   select * into me from public.profiles where id = auth.uid();
@@ -273,6 +555,8 @@ begin
   can_drivers := me.role='owner' or 'drivers'=any(me.permissions);
   can_equipment_data := can_owners or can_projects or can_logs or can_report or can_statement or can_approvals;
   can_money := me.role <> 'supervisor' and (can_owners or can_report or can_statement or can_drivers or me.role='contractor');
+  can_weekly_reports := me.role='owner' or (me.role not in ('supervisor','contractor') and 'report'=any(me.permissions));
+  if can_money then perform public.refresh_weekly_supplier_entries(); end if;
 
   select jsonb_build_object(
     'me', jsonb_build_object('id',me.id,'name',me.name,'job_title',me.job_title,'role',me.role,'national_id',me.national_id,
@@ -299,7 +583,7 @@ begin
         'current_meter',e.current_meter,'last_maintenance_meter',e.last_maintenance_meter,'equipment_status',e.equipment_status,
         'daily_rate', case when can_money then e.daily_rate else 0 end,
         'unit_rate', case when can_money then coalesce(e.unit_rate,e.daily_rate) else 0 end,
-        'overtime_rate', case when can_money then coalesce(e.overtime_rate,e.unit_rate,e.daily_rate) else 0 end) order by e.name)
+        'overtime_rate', case when can_money then e.daily_rate/8 else 0 end) order by e.name)
       from public.equipment e
       where can_equipment_data and (me.role <> 'contractor' or e.owner_id = me.owner_id)), '[]'::jsonb),
     'logs', coalesce((select jsonb_agg(jsonb_build_object(
@@ -314,7 +598,7 @@ begin
         'material_supplier_id',l.material_supplier_id,'material_supplier_name',l.material_supplier_name,'material_transporter_type',l.material_transporter_type,'material_transporter_id',l.material_transporter_id,'material_transporter_name',l.material_transporter_name,
         'attachment_photo',l.attachment_photo,'gps_location',l.gps_location,'rejection_reason',l.rejection_reason,
         'calc_mode',l.calc_mode,'billing_unit',l.billing_unit,'ownership_type',l.ownership_type,
-        'unit_rate',case when can_money then l.unit_rate else 0 end,'overtime_rate',case when can_money then l.overtime_rate else 0 end,
+        'unit_rate',case when can_money then l.unit_rate else 0 end,'overtime_rate',case when can_money then l.daily_rate/8 else 0 end,
         'daily_rate', case when can_money then l.daily_rate else 0 end,
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
@@ -339,6 +623,8 @@ begin
     'violations', case when can_drivers
       then coalesce((select jsonb_agg(to_jsonb(v) order by v.work_date desc) from public.violations v),'[]'::jsonb)
       else '[]'::jsonb end,
+    'weekly_entries', case when can_money then coalesce((select jsonb_agg(to_jsonb(w) order by w.week_start, w.supplier_name) from public.supplier_weekly_entries w where me.role <> 'contractor' or w.owner_id=me.owner_id),'[]'::jsonb) else '[]'::jsonb end,
+    'weekly_reports', case when can_weekly_reports then coalesce((select jsonb_agg(to_jsonb(r) order by r.week_start desc, r.project_name) from public.weekly_reports r),'[]'::jsonb) else '[]'::jsonb end,
     'audit', case when can_approvals
       then coalesce((select jsonb_agg(jsonb_build_object('id',a.id::text,'actor',a.actor,'actor_id',a.actor_id,'action',a.action,'created_at',a.created_at)
         order by a.created_at desc) from (select * from public.audit order by created_at desc limit 100) a),'[]'::jsonb)
@@ -419,6 +705,44 @@ begin
       soil_trip_price=greatest(0,coalesce((p_changes#>>'{trip_prices,soil}')::numeric,soil_trip_price)) where id=1;
     insert into public.audit(actor,actor_id,action) values(me.name,me.id,'تعديل أسعار ردود البحص والتراب');
   end if;
+
+  -- أرشيف التقارير الأسبوعية: نفس التقرير المطبوع محفوظ ويرجع له
+  if p_changes ? 'weekly_reports' then
+    if not (me.role='owner' or (me.role not in ('supervisor','contractor') and 'report'=any(me.permissions))) then
+      raise exception 'forbidden weekly reports';
+    end if;
+    for item in select * from jsonb_array_elements(coalesce(p_changes#>'{weekly_reports,upserts}','[]'::jsonb)) loop
+      if (item->>'week_end')::date <> (item->>'week_start')::date + 6 then raise exception 'invalid weekly report week'; end if;
+      if coalesce(item->>'project_id','') <> '' and not exists(select 1 from public.sites s where s.id=item->>'project_id') then
+        raise exception 'weekly report project not found';
+      end if;
+      insert into public.weekly_reports(
+        id,week_start,week_end,project_id,project_name,title,html,excel_rows,summary,
+        grand_total,logs_count,content_hash,version,saved_by,save_reason,created_at,updated_at)
+      values(
+        item->>'id',(item->>'week_start')::date,(item->>'week_end')::date,
+        coalesce(item->>'project_id',''),coalesce(nullif(item->>'project_name',''),'كل المشاريع'),
+        coalesce(nullif(item->>'title',''),'التقرير الأسبوعي لليوميات'),item->>'html',
+        coalesce(item->'excel_rows','[]'::jsonb),coalesce(item->>'summary',''),
+        coalesce((item->>'grand_total')::numeric,0),coalesce((item->>'logs_count')::int,0),
+        coalesce(item->>'content_hash',''),greatest(coalesce((item->>'version')::int,1),1),
+        me.name,coalesce(nullif(item->>'save_reason',''),'manual'),
+        coalesce((item->>'created_at')::timestamptz,now()),now())
+      on conflict(id) do update set
+        week_start=excluded.week_start,week_end=excluded.week_end,project_id=excluded.project_id,
+        project_name=excluded.project_name,title=excluded.title,html=excluded.html,
+        excel_rows=excluded.excel_rows,summary=excluded.summary,grand_total=excluded.grand_total,
+        logs_count=excluded.logs_count,content_hash=excluded.content_hash,version=excluded.version,
+        saved_by=excluded.saved_by,save_reason=excluded.save_reason,updated_at=now();
+      insert into public.audit(actor,actor_id,action)
+      values(me.name,me.id,'حفظ تقرير أسبوعي في قسم التقارير الأسبوعية: '||(item->>'week_start')||' ← '||(item->>'week_end'));
+    end loop;
+    for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{weekly_reports,deletes}','[]'::jsonb)) loop
+      if me.role <> 'owner' then raise exception 'forbidden delete weekly report'; end if;
+      delete from public.weekly_reports where id=del_id;
+      insert into public.audit(actor,actor_id,action) values(me.name,me.id,'حذف تقرير أسبوعي محفوظ');
+    end loop;
+  end if;
   if (p_changes ? 'sites' and not (me.role='owner' or 'projects'=any(me.permissions)))
      or ((p_changes ? 'owners' or p_changes ? 'equipment') and not (me.role='owner' or 'owners'=any(me.permissions)))
      or ((p_changes ? 'vehicles' or p_changes ? 'drivers' or p_changes ? 'violations') and not (me.role='owner' or 'drivers'=any(me.permissions))) then
@@ -438,7 +762,7 @@ begin
     if coalesce(item->>'phone','')<>'' and item->>'phone' !~ '^05[0-9]{8}$' then raise exception 'invalid supplier phone'; end if;
     if coalesce(item->>'vat_number','')<>'' and item->>'vat_number' !~ '^[0-9]{15}$' then raise exception 'invalid supplier VAT number'; end if;
     insert into public.owners(id,name,separate,contact_person,phone,vat_number,payment_terms,notes)
-    values(item->>'id',trim(item->>'name'),coalesce((item->>'separate')::boolean,false),coalesce(item->>'contact_person',''),coalesce(item->>'phone',''),coalesce(item->>'vat_number',''),coalesce(nullif(item->>'payment_terms',''),'شهري'),coalesce(item->>'notes',''))
+    values(item->>'id',trim(item->>'name'),coalesce((item->>'separate')::boolean,false),coalesce(item->>'contact_person',''),coalesce(item->>'phone',''),coalesce(item->>'vat_number',''),coalesce(nullif(item->>'payment_terms',''),'أسبوعي'),coalesce(item->>'notes',''))
     on conflict(id) do update set name=excluded.name,separate=excluded.separate,contact_person=excluded.contact_person,phone=excluded.phone,vat_number=excluded.vat_number,payment_terms=excluded.payment_terms,notes=excluded.notes;
   end loop;
   for del_id in select * from jsonb_array_elements_text(coalesce(p_changes#>'{owners,deletes}','[]'::jsonb)) loop
@@ -450,7 +774,7 @@ begin
     values(item->>'id',item->>'owner_id',trim(item->>'name'),(item->>'daily_rate')::numeric,coalesce(item->>'plate_serial',''),
       coalesce(nullif(item->>'ownership_type',''),'rented'),case when coalesce(nullif(item->>'contract_type',''),'driver')='equipment_only' then 'equipment_only' else 'driver' end,
       coalesce(nullif(item->>'billing_unit',''),'day'),coalesce((item->>'unit_rate')::numeric,(item->>'daily_rate')::numeric),
-      coalesce((item->>'overtime_rate')::numeric,(item->>'unit_rate')::numeric,(item->>'daily_rate')::numeric),
+      (item->>'daily_rate')::numeric/8,
       coalesce((item->>'monthly_target_hours')::numeric,260),coalesce((item->>'current_meter')::numeric,0),
       coalesce((item->>'last_maintenance_meter')::numeric,0),coalesce(nullif(item->>'equipment_status',''),'working'))
     on conflict(id) do update set owner_id=excluded.owner_id,name=excluded.name,daily_rate=excluded.daily_rate,plate_serial=excluded.plate_serial,
@@ -532,7 +856,7 @@ begin
         case when item->>'material_transporter_type'='other' and exists(select 1 from public.owners o where o.id=item->>'material_transporter_id') then (select o.name from public.owners o where o.id=item->>'material_transporter_id') when item->>'material_transporter_type'='other' then left(trim(coalesce(item->>'material_transporter_name','')),200) else (select o.name from public.owners o where o.id=e.owner_id) end,
         coalesce(item->>'attachment_photo',''),coalesce(item->>'gps_location',''),
         coalesce(nullif(item->>'calc_mode',''),'spec'),coalesce(nullif(item->>'billing_unit',''),e.billing_unit,'day'),
-        coalesce((item->>'unit_rate')::numeric,e.unit_rate,e.daily_rate),coalesce((item->>'overtime_rate')::numeric,e.overtime_rate,e.unit_rate,e.daily_rate),
+        coalesce((item->>'unit_rate')::numeric,e.unit_rate,e.daily_rate),e.daily_rate/8,
         coalesce(nullif(item->>'ownership_type',''),e.ownership_type,'rented')
       from public.equipment e where e.id=item->>'equipment_id';
       update public.equipment set current_meter=greatest(current_meter,coalesce(nullif(item->>'meter_end','')::numeric,current_meter))
@@ -596,7 +920,7 @@ begin
               attachment_photo=coalesce(nullif(pend->>'attachment_photo',''),attachment_photo),
               gps_location=coalesce(pend->>'gps_location',gps_location), calc_mode=coalesce(nullif(pend->>'calc_mode',''),calc_mode),
               billing_unit=coalesce(nullif(pend->>'billing_unit',''),billing_unit), unit_rate=coalesce((pend->>'unit_rate')::numeric,unit_rate),
-              overtime_rate=coalesce((pend->>'overtime_rate')::numeric,overtime_rate), ownership_type=coalesce(nullif(pend->>'ownership_type',''),ownership_type),
+              overtime_rate=daily_rate/8, ownership_type=coalesce(nullif(pend->>'ownership_type',''),ownership_type),
               is_late=(pend->>'work_date')::date < current_date,
               late_reason=case when (pend->>'work_date')::date < current_date then coalesce(pend->>'late_reason','') else '' end,
               daily_rate=case when pend->>'equipment_id' is distinct from existing.equipment_id
@@ -726,7 +1050,7 @@ begin
             attachment_photo=coalesce(nullif(item->>'attachment_photo',''),attachment_photo),
             gps_location=coalesce(item->>'gps_location',gps_location), calc_mode=coalesce(nullif(item->>'calc_mode',''),calc_mode),
             billing_unit=coalesce(nullif(item->>'billing_unit',''),billing_unit), unit_rate=coalesce((item->>'unit_rate')::numeric,unit_rate),
-            overtime_rate=coalesce((item->>'overtime_rate')::numeric,overtime_rate), ownership_type=coalesce(nullif(item->>'ownership_type',''),ownership_type),
+            overtime_rate=daily_rate/8, ownership_type=coalesce(nullif(item->>'ownership_type',''),ownership_type),
             is_late=(item->>'work_date')::date < current_date,
             late_reason=case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
             daily_rate=case when item->>'equipment_id' is distinct from existing.equipment_id

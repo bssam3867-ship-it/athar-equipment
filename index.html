@@ -62,6 +62,7 @@
   <button class="secondary" id="homeOwnersBtn" data-goto="owners">المعدات</button>
   <button class="secondary" id="homeReportBtn" data-goto="report">التقرير</button>
   <button class="secondary hidden" id="homeStatementBtn" data-goto="statement">🧾 كشف حساب</button>
+  <button class="secondary hidden" id="homeWeeklyReportsBtn" data-goto="weeklyReports">🗂 التقارير الأسبوعية</button>
  </div></div>
  <div class="card hidden" id="contractorWeekCard"><h2 data-i18n="myWeekLogs">يوميات معداتي هذا الأسبوع</h2>
   <p class="muted" data-i18n="myWeekLogsHint">يوميات معداتك أنت فقط في حسابك الخاص.</p>
@@ -82,7 +83,7 @@
  <label><span data-i18n="accountType">نوع الحساب</span><select id="newOwnerSeparate"><option value="0" data-i18n="mainAccount">رئيسي</option><option value="1" data-i18n="separateAccount">منفصل</option></select></label>
  <label><span>اسم المسؤول</span><input id="newOwnerContact"></label>
  <div class="row"><label><span>الجوال 05xxxxxxxx</span><input id="newOwnerPhone" inputmode="tel" maxlength="10"></label><label><span>الرقم الضريبي 15 رقم</span><input id="newOwnerVat" inputmode="numeric" maxlength="15"></label></div>
- <label><span>شروط الدفع</span><select id="newOwnerTerms"><option>شهري</option><option>كل 15 يوم</option><option>دفعات</option></select></label>
+ <label><span>شروط الدفع</span><select id="newOwnerTerms"><option selected>أسبوعي</option><option>شهري</option><option>كل 15 يوم</option><option>دفعات</option></select></label>
  <label><span>ملاحظات التعاقد</span><input id="newOwnerNotes" maxlength="500"></label>
  <button id="addOwnerBtn" style="width:100%">حفظ المورد / صاحب المعدة</button><p class="msg" id="ownerMsg"></p></div>
  <div class="card" id="addEqCard"><h2 data-i18n="addEquipment">إضافة معدة</h2>
@@ -93,7 +94,7 @@
  <label><span>نوع العقد</span><select id="newEqContract"><option value="driver">شامل السائق</option><option value="equipment_only">معدة فقط</option></select></label>
  <div class="row"><label><span>وحدة المحاسبة</span><select id="newEqBilling"><option value="day">باليوم</option><option value="hour">بالساعة</option><option value="month">بالشهر</option></select></label>
  <label><span>سعر الوحدة (ر.س)</span><input id="newEqRate" type="number" min="0" step="any"></label></div>
- <div class="row"><label><span>سعر ساعة الإضافي (ر.س)</span><input id="newEqOtRate" type="number" min="0" step="any"></label>
+ <div class="row"><label><span>سعر ساعة الإضافي — تلقائي (سعر اليوم ÷ 8)</span><input id="newEqOtRate" type="number" min="0" step="any" readonly></label>
  <label><span>ساعات الشهر القياسية</span><input id="newEqMonthlyHours" type="number" min="0" value="260"></label></div>
  <div class="row"><label><span>قراءة العداد الحالية</span><input id="newEqMeter" type="number" min="0" step="any"></label>
  <label><span>آخر صيانة عند عداد</span><input id="newEqLastMaintenance" type="number" min="0" step="any"></label></div>
@@ -130,7 +131,7 @@
  <label><span data-i18n="meterEnd">عداد النهاية</span><input id="logMeterEnd" type="number" min="0" step="any"></label>
  <label><span data-i18n="status">الحالة</span><select id="logStatus"><option value="work" data-i18n="stWork">عمل</option><option value="idle" data-i18n="stIdle">خمول</option><option value="breakdown" data-i18n="stBreakdown">عطل</option><option value="maintenance" data-i18n="stMaintenance">صيانة</option><option value="rain" data-i18n="stRain">مطر / توقف</option></select></label>
  <label><span>اسم السائق</span><input id="logDriverName"></label>
- <div class="row"><label><span>ساعات إضافية</span><input id="logOvertime" type="number" min="0" max="24" step="0.5" value="0"></label>
+ <div class="row"><label><span>ساعات إضافية</span><input id="logOvertime" type="number" min="0" max="24" step="0.5" value="0"></label><label><span>سعر ساعة الإضافي — تلقائي (سعر اليوم ÷ 8)</span><input id="logOvertimeRate" type="number" min="0" step="any" readonly></label>
  <label><span>ساعات أعطال / توقف</span><input id="logDowntime" type="number" min="0" max="24" step="0.5" value="0"></label></div>
  <h3>حساب مواد الردود والنقل</h3>
  <div class="row"><label><span>مورد المواد</span><select id="logMaterialSupplier"></select></label>
@@ -186,6 +187,8 @@
    <button class="secondary" id="exportPdf">PDF</button>
    <button class="secondary" id="printReport" data-i18n="print">طباعة</button>
    <button class="secondary" id="copySummary" data-i18n="copySummary">نسخ الملخص</button>
+   <button class="secondary" id="saveWeeklyReport">حفظ في التقارير الأسبوعية</button>
+   <button class="secondary" id="openWeeklyReports">التقارير الأسبوعية المحفوظة</button>
   </div><p class="msg" id="reportMsg"></p>
  </div>
 <div class="card" id="projectCostCard"><div class="no-print"><h2>تقرير تكلفة المشاريع</h2>
@@ -194,6 +197,25 @@
  <div class="row"><label><span>من</span><input id="pcFrom" type="date"></label><label><span>إلى</span><input id="pcTo" type="date"></label></div></div>
  <div class="print-area" id="projectCostArea"></div>
  <div class="export-row no-print"><button class="navy" id="pcExcel">Excel</button><button class="secondary" id="pcPdf">PDF / طباعة</button></div></div>
+</section>
+
+<section id="tab-weeklyReports" class="tabpage hidden">
+ <div class="card" id="weeklyReportsCard">
+  <div class="no-print"><h2>التقارير الأسبوعية لليوميات</h2>
+  <p class="muted">هنا محفوظ نفس التقرير الأسبوعي اللي بيطبع من قسم التقرير، لكل أسبوع ولكل مشروع. افتح أي تقرير وارجع له في أي وقت، واطبعه أو صدّره Excel أو انسخ ملخصه زي ما اتحفظ.</p>
+  <div class="row"><input type="search" id="weeklyReportSearch" placeholder="ابحث بتاريخ الأسبوع أو المشروع…"><select id="weeklyReportProject"><option value="">كل المشاريع</option></select></div>
+  <div id="weeklyReportsList" class="list"></div><p class="msg" id="weeklyReportsMsg"></p></div>
+  <div id="weeklyReportDetail" class="hidden">
+   <div class="export-row no-print">
+    <button class="navy" id="weeklyReportExcel">Excel</button>
+    <button class="secondary" id="weeklyReportPdf">PDF</button>
+    <button class="secondary" id="weeklyReportPrint">طباعة</button>
+    <button class="secondary" id="weeklyReportCopy">نسخ الملخص</button>
+    <button class="danger hidden" id="weeklyReportDelete">حذف التقرير المحفوظ</button>
+   </div>
+   <div class="print-area" id="weeklyReportArea"></div>
+  </div>
+ </div>
 </section>
 
 <section id="tab-statement" class="tabpage hidden">
