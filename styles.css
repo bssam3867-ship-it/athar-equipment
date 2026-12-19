@@ -486,3 +486,13 @@ table.report th{background:#17304d}
 .password-toggle:active{transform:translateY(-50%) scale(.96)}
 @media print{.password-toggle{display:none!important}}
 
+.thumb{max-width:180px;max-height:140px;border-radius:10px;margin-top:6px}
+.bar-row{display:grid;grid-template-columns:110px 1fr 70px;gap:8px;align-items:center;margin:6px 0}
+.bar{height:14px;background:rgba(127,127,127,.25);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;background:#c99700}
+
+.log-group{border:1px solid #ffffff22;border-radius:16px;padding:12px;margin:12px 0;background:#ffffff08}
+.log-group>h3{margin:0 0 8px}
+.log-date{border-top:1px solid #ffffff14;padding:10px 0}
+.log-owner{margin:8px 0 8px 8px;padding:8px 10px;border-inline-start:3px solid var(--amber,#f5a623);background:#ffffff06;border-radius:10px}
+.log-entry{border-top:1px solid #ffffff10;padding:9px 0;line-height:1.8}

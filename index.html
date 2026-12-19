@@ -68,22 +68,48 @@
   <div class="row"><button class="secondary" id="contractorPrevWeek" aria-label="previous week">‹</button><button class="secondary" id="contractorThisWeek" data-i18n="thisWeek">هذا الأسبوع</button><button class="secondary" id="contractorNextWeek" aria-label="next week">›</button></div>
   <p class="muted" id="contractorWeekLine"></p><div id="contractorWeekLogs" class="list"></div>
   <div class="owner-total-box"><span data-i18n="myWeekTotal">إجمالي يومياتي المعتمدة هذا الأسبوع</span><strong id="contractorWeekTotal">—</strong><small id="contractorWeekMeta"></small></div></div>
+ <div class="card" id="dashboardCard"><h2>لوحة المؤشرات — الشهر الحالي</h2><div class="stats" id="dashStats"></div><h3>تكلفة المعدات حسب المشروع</h3><div id="dashChart"></div><h3>تنبيهات الصيانة كل 250 ساعة</h3><div id="maintAlerts" class="list"></div></div>
  <div class="card" id="exceptionsCard"><h2 data-i18n="exceptions">استثناءات تحتاج مراجعة</h2><div id="exceptions" class="list"></div></div>
 </section>
 
 <section id="tab-owners" class="tabpage hidden">
  <div class="subnav no-print"><button data-scroll="ownersCard" data-i18n="owners">أصحاب المعدات</button><button data-scroll="addOwnerCard" data-i18n="addOwner">إضافة صاحب</button><button data-scroll="addEqCard" data-i18n="addEquipment">إضافة معدة</button></div>
- <div class="card" id="ownersCard"><h2 data-i18n="ownersEquipment">أصحاب المعدات ومعداتهم</h2>
- <input type="search" id="eqSearch" data-i18n-ph="searchEq" placeholder="ابحث عن معدة أو صاحب…"><div id="ownersList" class="list"></div></div>
+ <div class="card" id="ownersCard"><h2>الموردون / أصحاب المعدات ومعداتهم</h2>
+ <div class="row"><input type="search" id="eqSearch" data-i18n-ph="searchEq" placeholder="ابحث عن معدة أو مورد…"><select id="eqOwnershipFilter"><option value="">كل الملكية</option><option value="company">ملك الشركة</option><option value="rented">مستأجرة</option></select></div><div id="ownersList" class="list"></div></div>
+ <div class="card" id="tripSettingsCard"><h2>الموردين والأسعار — ردود البحص والتراب</h2><p class="muted">السعر الافتراضي لرد البحص والتراب، ويظهر في كل يومية جديدة ويقدر يتغير فيها. المراقب يسجل عدد الردود بس من غير ما يشوف الأسعار.</p><div class="row"><label><span>سعر رد البحص الافتراضي (ر.س)</span><input id="setGravelPrice" type="number" min="0" step="any"></label><label><span>سعر رد التراب الافتراضي (ر.س)</span><input id="setSoilPrice" type="number" min="0" step="any"></label></div><button id="saveTripPricesBtn">حفظ الأسعار الافتراضية</button><p class="msg" id="tripPriceMsg"></p></div>
  <div class="card" id="addOwnerCard"><h2 data-i18n="addOwner">إضافة صاحب معدة</h2>
  <label><span data-i18n="ownerName">اسم الصاحب</span><input id="newOwnerName"></label>
  <label><span data-i18n="accountType">نوع الحساب</span><select id="newOwnerSeparate"><option value="0" data-i18n="mainAccount">رئيسي</option><option value="1" data-i18n="separateAccount">منفصل</option></select></label>
- <button id="addOwnerBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="ownerMsg"></p></div>
+ <label><span>اسم المسؤول</span><input id="newOwnerContact"></label>
+ <div class="row"><label><span>الجوال 05xxxxxxxx</span><input id="newOwnerPhone" inputmode="tel" maxlength="10"></label><label><span>الرقم الضريبي 15 رقم</span><input id="newOwnerVat" inputmode="numeric" maxlength="15"></label></div>
+ <label><span>شروط الدفع</span><select id="newOwnerTerms"><option>شهري</option><option>كل 15 يوم</option><option>دفعات</option></select></label>
+ <label><span>ملاحظات التعاقد</span><input id="newOwnerNotes" maxlength="500"></label>
+ <button id="addOwnerBtn" style="width:100%">حفظ المورد / صاحب المعدة</button><p class="msg" id="ownerMsg"></p></div>
  <div class="card" id="addEqCard"><h2 data-i18n="addEquipment">إضافة معدة</h2>
  <label><span data-i18n="owner">الصاحب</span><select id="newEqOwner"></select></label>
  <label><span data-i18n="equipmentName">اسم المعدة</span><input id="newEqName" list="eqPresets"><datalist id="eqPresets"></datalist></label>
- <label><span data-i18n="dailyRate">سعر اليوم (ر.س)</span><input id="newEqRate" type="number" min="0" step="any"></label>
- <button id="addEqBtn" style="width:100%" data-i18n="add">إضافة</button><p class="msg" id="eqMsg"></p></div>
+ <label><span>رقم اللوحة / الرقم التسلسلي الفريد</span><input id="newEqPlate"></label>
+ <label><span>نوع الملكية</span><select id="newEqOwnership"><option value="rented">مستأجرة</option><option value="company">ملك الشركة</option></select></label>
+ <label><span>نوع العقد</span><select id="newEqContract"><option value="driver">شامل السائق</option><option value="equipment_only">معدة فقط</option></select></label>
+ <div class="row"><label><span>وحدة المحاسبة</span><select id="newEqBilling"><option value="day">باليوم</option><option value="hour">بالساعة</option><option value="month">بالشهر</option></select></label>
+ <label><span>سعر الوحدة (ر.س)</span><input id="newEqRate" type="number" min="0" step="any"></label></div>
+ <div class="row"><label><span>سعر ساعة الإضافي (ر.س)</span><input id="newEqOtRate" type="number" min="0" step="any"></label>
+ <label><span>ساعات الشهر القياسية</span><input id="newEqMonthlyHours" type="number" min="0" value="260"></label></div>
+ <div class="row"><label><span>قراءة العداد الحالية</span><input id="newEqMeter" type="number" min="0" step="any"></label>
+ <label><span>آخر صيانة عند عداد</span><input id="newEqLastMaintenance" type="number" min="0" step="any"></label></div>
+ <label><span>الحالة</span><select id="newEqStatus"><option value="working">تعمل</option><option value="maintenance">في الصيانة</option><option value="stopped">متوقفة بالموقع</option></select></label>
+ <button id="addEqBtn" style="width:100%">حفظ المعدة</button><p class="msg" id="eqMsg"></p></div>
+</section>
+
+<section id="tab-projects" class="tabpage hidden">
+ <div class="card"><h2>المشاريع والمواقع</h2><input type="search" id="projSearch" placeholder="ابحث عن مشروع…"><div id="projectsList" class="list"></div></div>
+ <div class="card" id="projectFormCard"><h2>إضافة / تعديل مشروع</h2>
+ <label><span>اسم المشروع *</span><input id="projName"></label>
+ <label><span>المدينة / الحي</span><input id="projCity"></label>
+ <label><span>إحداثيات GPS</span><input id="projGps" placeholder="24.4672,39.6111"></label>
+ <label><span>مهندس الموقع المسؤول</span><input id="projEngineer"></label>
+ <label><span>الحالة</span><select id="projStatus"><option>نشط</option><option>متوقف</option><option>مكتمل</option></select></label>
+ <button id="saveProjectBtn" style="width:100%">حفظ المشروع</button><p class="msg" id="projectMsg"></p></div>
 </section>
 
 <section id="tab-logs" class="tabpage hidden">
@@ -101,9 +127,28 @@
  <label><span data-i18n="meterStart">عداد البداية</span><input id="logMeterStart" type="number" min="0" step="any"></label>
  <label><span data-i18n="meterEnd">عداد النهاية</span><input id="logMeterEnd" type="number" min="0" step="any"></label>
  <label><span data-i18n="status">الحالة</span><select id="logStatus"><option value="work" data-i18n="stWork">عمل</option><option value="idle" data-i18n="stIdle">خمول</option><option value="breakdown" data-i18n="stBreakdown">عطل</option><option value="maintenance" data-i18n="stMaintenance">صيانة</option><option value="rain" data-i18n="stRain">مطر / توقف</option></select></label>
+ <label><span>اسم السائق</span><input id="logDriverName"></label>
+ <div class="row"><label><span>ساعات إضافية</span><input id="logOvertime" type="number" min="0" max="24" step="0.5" value="0"></label>
+ <label><span>ساعات أعطال / توقف</span><input id="logDowntime" type="number" min="0" max="24" step="0.5" value="0"></label></div>
+ <div class="row"><label><span>ردود بحص</span><input id="logGravelTrips" type="number" min="0" step="any" value="0"></label>
+ <label class="trip-price"><span>سعر رد البحص (ر.س)</span><input id="logGravelPrice" type="number" min="0" step="any" value="120"></label></div>
+ <div class="row"><label><span>ردود تراب</span><input id="logSoilTrips" type="number" min="0" step="any" value="0"></label>
+ <label class="trip-price"><span>سعر رد التراب (ر.س)</span><input id="logSoilPrice" type="number" min="0" step="any" value="90"></label></div>
+ <div class="muted" id="logAutoInfo"></div><div class="muted" id="logCalcPreview"></div>
+ <label><span>صورة كرت التشغيل / العداد *</span><input id="logPhoto" type="file" accept="image/*" capture="environment"></label>
+ <img id="logPhotoPreview" class="thumb hidden" alt="صورة كرت التشغيل">
+ <div class="row"><button class="secondary" id="logGpsBtn" type="button">التقاط GPS</button><input id="logGps" placeholder="الموقع الجغرافي" readonly></div>
  <label><span data-i18n="notes">ملاحظات</span><input id="logNotes" maxlength="500"></label>
  <button id="addLogBtn" style="width:100%" data-i18n="saveLog">حفظ اليومية</button><button id="cancelEditBtn" class="hidden" style="width:100%;margin-top:6px" data-i18n="cancelEdit">إلغاء التعديل</button><p class="msg" id="logMsg"></p></div>
- <div class="card" id="logsCard"><h2 data-i18n="logs">يوميات المعدات</h2><div id="logsList" class="list"></div></div>
+ <div class="card" id="logsCard"><h2 data-i18n="logs">يوميات المعدات</h2>
+ <p class="muted">منظمة بالمشروع ثم التاريخ ثم صاحب المعدة.</p>
+ <input type="search" id="logSearch" placeholder="ابحث بمعدة أو صاحب أو مشروع أو سائق…">
+ <div class="row"><label><span>المشروع / الموقع</span><select id="logFilterSite"><option value="">كل المشاريع</option></select></label>
+ <label><span>صاحب المعدة</span><select id="logFilterOwner"><option value="">كل أصحاب المعدات</option></select></label></div>
+ <div class="row"><label><span>الحالة</span><select id="logFilterStatus"><option value="">كل الحالات</option><option value="approved">معتمدة</option><option value="pending">بانتظار الاعتماد</option><option value="rejected">مرفوضة</option></select></label>
+ <label><span>من تاريخ</span><input id="logFilterFrom" type="date"></label><label><span>إلى تاريخ</span><input id="logFilterTo" type="date"></label></div>
+ <button class="secondary" id="logFilterClear" type="button">مسح الفلاتر</button>
+ <p class="muted" id="logsSummary"></p><div id="logsList" class="list"></div></div>
 </section>
 
 <section id="tab-report" class="tabpage hidden">
@@ -131,6 +176,12 @@
    <button class="secondary" id="copySummary" data-i18n="copySummary">نسخ الملخص</button>
   </div><p class="msg" id="reportMsg"></p>
  </div>
+<div class="card" id="projectCostCard"><div class="no-print"><h2>تقرير تكلفة المشاريع</h2>
+ <div class="row"><label><span>المشروع</span><select id="pcProject"><option value="">كل المشاريع</option></select></label>
+ <label><span>نوع الملكية</span><select id="pcOwnership"><option value="">كل الملكية</option><option value="company">ملك الشركة</option><option value="rented">مستأجرة</option></select></label></div>
+ <div class="row"><label><span>من</span><input id="pcFrom" type="date"></label><label><span>إلى</span><input id="pcTo" type="date"></label></div></div>
+ <div class="print-area" id="projectCostArea"></div>
+ <div class="export-row no-print"><button class="navy" id="pcExcel">Excel</button><button class="secondary" id="pcPdf">PDF / طباعة</button></div></div>
 </section>
 
 <section id="tab-statement" class="tabpage hidden">
@@ -269,6 +320,7 @@
  <label><span data-i18n="account">الحساب</span><select id="permUser"></select></label>
  <div id="permChecks" class="list"></div>
  <button id="savePermBtn" style="width:100%" data-i18n="savePermissions">حفظ الصلاحيات</button><p class="msg" id="permMsg"></p></div>
+ <div class="card" id="siteAssignCard"><h2>ربط المراقب بالمشاريع والمواقع</h2><p class="muted">المراقب يشوف ويسجل في المشاريع المختارة له فقط، ولا يرى الأسعار.</p><label><span>المراقب / المشرف</span><select id="assignUser"></select></label><div id="assignSites" class="list"></div><button id="saveSiteAssignBtn" class="secondary" style="width:100%">حفظ الربط</button><p class="msg" id="siteAssignMsg"></p></div>
  <div class="card"><h2 data-i18n="backup">نسخة احتياطية وتصدير</h2>
  <div class="export-row"><button class="secondary" id="backupBtn">JSON</button></div></div>
 </section>
