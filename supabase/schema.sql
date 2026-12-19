@@ -24,6 +24,7 @@ create table if not exists public.profiles (
   role text not null check (role in ('owner','supervisor','accountant','contractor')),
   national_id text not null unique check (national_id ~ '^[12][0-9]{9}$'),
   permissions text[] not null default '{}',
+  can_manage_permissions boolean not null default false,
   site_id text references public.sites(id) on delete set null,
   owner_id text references public.owners(id) on delete set null,
   created_at timestamptz not null default now(),
@@ -32,6 +33,8 @@ create table if not exists public.profiles (
 );
 
 alter table public.profiles add column if not exists job_title text not null default '';
+alter table public.profiles add column if not exists can_manage_permissions boolean not null default false;
+-- إدارة الصلاحيات لمدير النظام وصاحب الشركة فقط، وليست لكل حساب owner.
 -- المسمى الوظيفي للعرض فقط؛ الصلاحيات تبقى من role/permissions.
 
 create table if not exists public.equipment (
@@ -168,7 +171,7 @@ language sql stable security definer set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and (role = 'owner' or (role = 'accountant' and p = 'statement') or p = any(permissions))
+    where id = auth.uid() and (role = 'owner' or (p = 'statement' and role in ('accountant','contractor')) or p = any(permissions))
   )
 $$;
 
@@ -180,31 +183,39 @@ declare
   me public.profiles;
   can_money boolean;
   can_drivers boolean;
+  can_owners boolean; can_logs boolean; can_report boolean; can_statement boolean; can_approvals boolean; can_equipment_data boolean;
   result jsonb;
 begin
   select * into me from public.profiles where id = auth.uid();
   if me.id is null then raise exception 'no profile'; end if;
-  can_money := me.role in ('owner','accountant','contractor') or 'report' = any(me.permissions) or 'owners' = any(me.permissions) or 'statement' = any(me.permissions);
-  can_drivers := me.role = 'owner' or 'drivers' = any(me.permissions);
+  can_owners := me.role='owner' or 'owners'=any(me.permissions);
+  can_logs := me.role='owner' or 'logs'=any(me.permissions);
+  can_report := me.role='owner' or 'report'=any(me.permissions);
+  can_statement := me.role in ('owner','accountant','contractor') or 'statement'=any(me.permissions);
+  can_approvals := me.role='owner' or 'approvals'=any(me.permissions);
+  can_drivers := me.role='owner' or 'drivers'=any(me.permissions);
+  can_equipment_data := can_owners or can_logs or can_report or can_statement or can_approvals;
+  can_money := can_owners or can_report or can_statement or can_drivers;
 
   select jsonb_build_object(
     'me', jsonb_build_object('id',me.id,'name',me.name,'job_title',me.job_title,'role',me.role,'national_id',me.national_id,
-      'permissions',to_jsonb(me.permissions),'site_id',me.site_id,'owner_id',me.owner_id),
+      'permissions',to_jsonb(me.permissions),'can_manage_permissions',me.can_manage_permissions,'site_id',me.site_id,'owner_id',me.owner_id),
     'users', coalesce((select jsonb_agg(jsonb_build_object(
         'id',p.id,'name',p.name,'job_title',p.job_title,'role',p.role,
         'national_id', case when p.id=me.id then p.national_id else '******' || right(p.national_id,4) end,
-        'permissions', case when me.role='owner' or p.id=me.id then to_jsonb(p.permissions) else '[]'::jsonb end,
+        'permissions', case when me.can_manage_permissions or p.id=me.id then to_jsonb(p.permissions) else '[]'::jsonb end,
+        'can_manage_permissions', case when me.can_manage_permissions or p.id=me.id then p.can_manage_permissions else false end,
         'site_id',p.site_id,'owner_id',p.owner_id) order by p.name)
       from public.profiles p
-      where me.role='owner' or p.id=me.id or p.role in ('owner','supervisor','accountant')), '[]'::jsonb),
-    'sites', coalesce((select jsonb_agg(to_jsonb(s) order by s.name) from public.sites s), '[]'::jsonb),
+      where me.role='owner' or p.id=me.id or ((can_logs or can_report or can_statement or can_approvals or can_drivers) and p.role in ('owner','supervisor','accountant'))), '[]'::jsonb),
+    'sites', case when can_equipment_data or can_drivers then coalesce((select jsonb_agg(to_jsonb(s) order by s.name) from public.sites s), '[]'::jsonb) else '[]'::jsonb end,
     'owners', coalesce((select jsonb_agg(to_jsonb(o) order by o.name) from public.owners o
-      where me.role <> 'contractor' or o.id = me.owner_id), '[]'::jsonb),
+      where can_equipment_data and (me.role <> 'contractor' or o.id = me.owner_id)), '[]'::jsonb),
     'equipment', coalesce((select jsonb_agg(jsonb_build_object(
         'id',e.id,'owner_id',e.owner_id,'name',e.name,
         'daily_rate', case when can_money then e.daily_rate else 0 end) order by e.name)
       from public.equipment e
-      where me.role <> 'contractor' or e.owner_id = me.owner_id), '[]'::jsonb),
+      where can_equipment_data and (me.role <> 'contractor' or e.owner_id = me.owner_id)), '[]'::jsonb),
     'logs', coalesce((select jsonb_agg(jsonb_build_object(
         'id',l.id,'equipment_id',l.equipment_id,'site_id',l.site_id,'work_date',l.work_date,
         'hours',l.hours,'idle_hours',l.idle_hours,'meter_start',l.meter_start,'meter_end',l.meter_end,
@@ -214,24 +225,27 @@ begin
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
       where (me.role='owner')
-         or (me.role='accountant' and l.approval_status='approved')
-         or (me.role='contractor' and e.owner_id=me.owner_id)
-         or (me.role='supervisor' and (l.site_id=me.site_id or 'approvals'=any(me.permissions) or 'report'=any(me.permissions) or 'owners'=any(me.permissions) or 'statement'=any(me.permissions)))), '[]'::jsonb),
-    'vehicles', case when can_drivers or me.role='supervisor'
+         or (me.role='contractor' and e.owner_id=me.owner_id and (can_logs or (can_statement and l.approval_status='approved') or (can_report and l.approval_status='approved')))
+         or (me.role<>'contractor' and (
+              (can_logs and (me.role<>'supervisor' or l.site_id=me.site_id))
+              or (can_approvals and l.approval_status='pending')
+              or ((can_report or can_owners or can_statement) and l.approval_status='approved')
+            ))), '[]'::jsonb),
+    'vehicles', case when can_drivers
       then coalesce((select jsonb_agg(to_jsonb(v) order by v.name) from public.vehicles v),'[]'::jsonb)
       else '[]'::jsonb end,
-    'drivers', case when can_drivers or me.role='supervisor'
+    'drivers', case when can_drivers
       then coalesce((select jsonb_agg(jsonb_build_object('id',d.id,'name',d.name,'vehicle_id',d.vehicle_id,
         'salary', case when can_drivers then d.salary else 0 end) order by d.name) from public.drivers d),'[]'::jsonb)
       else '[]'::jsonb end,
-    'driver_logs', case when can_drivers or me.role='supervisor'
+    'driver_logs', case when can_drivers or can_approvals
       then coalesce((select jsonb_agg(to_jsonb(dl) order by dl.work_date desc) from public.driver_logs dl
-        where can_drivers or dl.site_id=me.site_id),'[]'::jsonb)
+        where can_drivers or (can_approvals and dl.approval_status='pending')),'[]'::jsonb)
       else '[]'::jsonb end,
     'violations', case when can_drivers
       then coalesce((select jsonb_agg(to_jsonb(v) order by v.work_date desc) from public.violations v),'[]'::jsonb)
       else '[]'::jsonb end,
-    'audit', case when me.role='owner' or 'approvals'=any(me.permissions)
+    'audit', case when can_approvals
       then coalesce((select jsonb_agg(jsonb_build_object('id',a.id::text,'actor',a.actor,'actor_id',a.actor_id,'action',a.action,'created_at',a.created_at)
         order by a.created_at desc) from (select * from public.audit order by created_at desc limit 100) a),'[]'::jsonb)
       else '[]'::jsonb end,
@@ -270,9 +284,9 @@ begin
   select * into me from public.profiles where id=auth.uid();
   if me.id is null then raise exception 'no profile'; end if;
 
-  -- صلاحيات يمنحها صاحب الشركة فقط
+  -- منح/سحب الصلاحيات لمدير النظام وصاحب الشركة فقط (can_manage_permissions)
   for item in select * from jsonb_array_elements(coalesce(p_changes->'permissions','[]'::jsonb)) loop
-    if me.role <> 'owner' then raise exception 'forbidden permissions'; end if;
+    if not me.can_manage_permissions then raise exception 'forbidden permissions'; end if;
     update public.profiles set permissions = case when role='accountant' then
       (select array_agg(distinct x) from (
         select x from jsonb_array_elements_text(item->'permissions') x
@@ -361,7 +375,7 @@ begin
   for item in select * from jsonb_array_elements(coalesce(p_changes#>'{logs,upserts}','[]'::jsonb)) loop
     select * into existing from public.logs where id=item->>'id';
     if existing.id is null then
-      if me.role not in ('supervisor','owner') then raise exception 'only site supervisor or owner logs equipment'; end if;
+      if me.role <> 'owner' and not (me.role='supervisor' and 'logs'=any(me.permissions)) then raise exception 'logs permission required'; end if;
       if me.role='supervisor' and item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
       if me.role='owner' and not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
       insert into public.logs(id,equipment_id,site_id,work_date,hours,idle_hours,meter_start,meter_end,
@@ -401,7 +415,7 @@ begin
   for item in select * from jsonb_array_elements(coalesce(p_changes#>'{driver_logs,upserts}','[]'::jsonb)) loop
     select * into existing_dl from public.driver_logs where id=item->>'id';
     if existing_dl.id is null then
-      if me.role <> 'supervisor' then raise exception 'only site supervisor logs driver work'; end if;
+      if not (me.role='supervisor' and 'drivers'=any(me.permissions)) then raise exception 'drivers permission required'; end if;
       if item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
       insert into public.driver_logs(id,driver_id,vehicle_id,site_id,work_date,trips,hours,notes,created_by,approval_status)
       select item->>'id',d.id,d.vehicle_id,me.site_id,(item->>'work_date')::date,
