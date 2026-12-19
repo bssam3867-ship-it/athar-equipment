@@ -222,7 +222,7 @@ begin
         coalesce(item->>'status','work'),coalesce(item->>'notes',''),me.id,
         (item->>'work_date')::date < current_date,
         case when (item->>'work_date')::date < current_date then coalesce(item->>'late_reason','') else '' end,
-        'pending',me.role='contractor',e.daily_rate
+        case when me.role='owner' then 'approved' else 'pending' end,me.role='contractor',e.daily_rate
       from public.equipment e where e.id=item->>'equipment_id';
       if not found then raise exception 'equipment not found'; end if;
       insert into public.audit(actor,actor_id,action)
