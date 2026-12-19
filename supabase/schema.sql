@@ -343,11 +343,12 @@ begin
   for item in select * from jsonb_array_elements(coalesce(p_changes#>'{logs,upserts}','[]'::jsonb)) loop
     select * into existing from public.logs where id=item->>'id';
     if existing.id is null then
-      if me.role <> 'supervisor' then raise exception 'only site supervisor logs equipment'; end if;
-      if item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
+      if me.role not in ('supervisor','owner') then raise exception 'only site supervisor or owner logs equipment'; end if;
+      if me.role='supervisor' and item->>'site_id' <> me.site_id then raise exception 'supervisor site only'; end if;
+      if me.role='owner' and not exists(select 1 from public.sites where id=item->>'site_id') then raise exception 'site not found'; end if;
       insert into public.logs(id,equipment_id,site_id,work_date,hours,idle_hours,meter_start,meter_end,
         status,notes,created_by,is_late,late_reason,approval_status,daily_rate)
-      select item->>'id',e.id,me.site_id,(item->>'work_date')::date,(item->>'hours')::numeric,
+      select item->>'id',e.id,case when me.role='supervisor' then me.site_id else item->>'site_id' end,(item->>'work_date')::date,(item->>'hours')::numeric,
         coalesce((item->>'idle_hours')::numeric,0),
         nullif(item->>'meter_start','')::numeric,nullif(item->>'meter_end','')::numeric,
         coalesce(item->>'status','work'),coalesce(item->>'notes',''),me.id,
