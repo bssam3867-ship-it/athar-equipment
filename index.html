@@ -30,7 +30,7 @@
 <p class="muted" data-i18n="createAccountHint">طلبك يروح لصاحب الشركة/مدير النظام للموافقة، والحساب ما يشتغلش قبل الموافقة. كلمة المرور المؤقتة يسلَّم لك بعد الاعتماد.</p>
 <label><span data-i18n="fullName">الاسم بالكامل</span><input id="reqName"></label>
 <label><span data-i18n="nationalId">رقم الهوية / الإقامة</span><input id="reqNationalId" inputmode="numeric" maxlength="10"></label>
-<label><span data-i18n="requestedRole">نوع الحساب</span><select id="reqRole"><option value="supervisor" data-i18n="roleSupervisor">مراقب/مشرف موقع</option><option value="contractor" data-i18n="roleContractor">مقاول / صاحب معدات</option></select></label>
+<label><span data-i18n="requestedRole">نوع الحساب</span><select id="reqRole"><option value="supervisor" data-i18n="roleSupervisor">مراقب/مشرف موقع</option><option value="accountant" data-i18n="roleAccountant">محاسب</option><option value="contractor" data-i18n="roleContractor">مقاول / صاحب معدات</option></select></label>
 <label><span data-i18n="phoneOptional">رقم الجوال (اختياري)</span><input id="reqPhone" inputmode="tel" maxlength="30"></label>
 <label><span data-i18n="notes">ملاحظات</span><input id="reqNote" maxlength="500"></label>
 <button id="submitCreateRequestBtn" style="width:100%" data-i18n="sendRequest">إرسال الطلب</button><p class="msg" id="createRequestMsg"></p>
@@ -57,15 +57,16 @@
   <div class="stat gold" id="stTotalWrap"><b id="stTotal">—</b><span data-i18n="weekTotal">إجمالي الأسبوع المعتمد</span></div>
  </div><div class="quick simple-actions">
   <button class="navy" id="homeAddLogBtn">＋ تسجيل يومية</button>
-  <button class="secondary" data-goto="owners">المعدات</button>
-  <button class="secondary" data-goto="report">التقرير</button>
+  <button class="secondary" id="homeOwnersBtn" data-goto="owners">المعدات</button>
+  <button class="secondary" id="homeReportBtn" data-goto="report">التقرير</button>
+  <button class="secondary hidden" id="homeStatementBtn" data-goto="statement">🧾 كشف حساب</button>
  </div></div>
  <div class="card hidden" id="contractorWeekCard"><h2 data-i18n="myWeekLogs">يوميات معداتي هذا الأسبوع</h2>
   <p class="muted" data-i18n="myWeekLogsHint">يوميات معداتك أنت فقط في حسابك الخاص.</p>
   <div class="row"><button class="secondary" id="contractorPrevWeek" aria-label="previous week">‹</button><button class="secondary" id="contractorThisWeek" data-i18n="thisWeek">هذا الأسبوع</button><button class="secondary" id="contractorNextWeek" aria-label="next week">›</button></div>
   <p class="muted" id="contractorWeekLine"></p><div id="contractorWeekLogs" class="list"></div>
   <div class="owner-total-box"><span data-i18n="myWeekTotal">إجمالي يومياتي المعتمدة هذا الأسبوع</span><strong id="contractorWeekTotal">—</strong><small id="contractorWeekMeta"></small></div></div>
- <div class="card"><h2 data-i18n="exceptions">استثناءات تحتاج مراجعة</h2><div id="exceptions" class="list"></div></div>
+ <div class="card" id="exceptionsCard"><h2 data-i18n="exceptions">استثناءات تحتاج مراجعة</h2><div id="exceptions" class="list"></div></div>
 </section>
 
 <section id="tab-owners" class="tabpage hidden">
@@ -127,6 +128,34 @@
    <button class="secondary" id="printReport" data-i18n="print">طباعة</button>
    <button class="secondary" id="copySummary" data-i18n="copySummary">نسخ الملخص</button>
   </div><p class="msg" id="reportMsg"></p>
+ </div>
+</section>
+
+<section id="tab-statement" class="tabpage hidden">
+ <div class="card" id="stmtCard">
+  <div class="no-print"><h2 data-i18n="statement">كشف حساب</h2>
+  <p class="muted" data-i18n="statementHint">كشف حساب صاحب معدة واحد: اليوميات المعتمدة فقط في الفترة المختارة، بالسعر والمبلغ وإجمالي الفترة. يقدر يعمله المحاسب أو صاحب الشركة/مدير النظام، وصاحب المعدة/المقاول يرى كشف حسابه هو فقط، ولا تظهر الأسعار لغير المخول.</p>
+  <div id="stmtOwnerWrap"><label><span data-i18n="statementOwner">صاحب المعدة</span><select id="stmtOwner"></select></label></div>
+  <label><span data-i18n="statementPeriod">فترة كشف الحساب (الافتراضي أسبوعي)</span></label>
+  <div class="caps" id="stmtPeriodCaps">
+   <button type="button" class="secondary" data-speriod="day" data-i18n="periodDay">اليوم</button>
+   <button type="button" class="secondary picked" data-speriod="week" data-i18n="periodWeek">الأسبوع</button>
+   <button type="button" class="secondary" data-speriod="month" data-i18n="periodMonth">الشهر</button>
+   <button type="button" class="secondary" data-speriod="custom" data-i18n="periodCustom">فترة مخصصة</button>
+  </div>
+  <div class="row hidden" id="stmtCustomRange">
+   <label><span data-i18n="fromDate">من تاريخ</span><input id="stmtFrom" type="date"></label>
+   <label><span data-i18n="toDate">إلى تاريخ</span><input id="stmtTo" type="date"></label>
+  </div>
+  <div class="row"><button class="secondary" id="stmtPrev" aria-label="previous">‹</button><button class="secondary" id="stmtCurrent" data-i18n="currentPeriod">الفترة الحالية</button><button class="secondary" id="stmtNext" aria-label="next">›</button></div>
+  <p class="muted" id="stmtPeriodLine"></p></div>
+  <div class="print-area" id="stmtArea"></div>
+  <div class="export-row no-print">
+   <button class="navy" id="stmtExportXlsx">Excel</button>
+   <button class="secondary" id="stmtExportPdf">PDF</button>
+   <button class="secondary" id="stmtPrint" data-i18n="print">طباعة</button>
+   <button class="secondary" id="stmtCopy" data-i18n="copySummary">نسخ الملخص</button>
+  </div><p class="msg" id="stmtMsg"></p>
  </div>
 </section>
 
@@ -216,20 +245,25 @@
  <div class="card" id="adminCard"><h2>إدارة الحسابات ومواقع العمل</h2>
 <p class="muted">صاحب الشركة/مدير النظام فقط ينشئ حسابات المشرفين/المراقبين وأصحاب المعدات، ويحدد موقع المراقب أو صاحب المعدات المرتبط بالمقاول. كلمة المرور المؤقتة يسلَّم لصاحبه مباشرة ولا يُرسل في الشات.</p>
 <label><span>الاسم</span><input id="newUserName"></label>
-<label><span>المسمى الوظيفي (اختياري)</span><input id="newUserJobTitle" maxlength="100" placeholder="مثال: مدير النظام"></label>
+<label><span>المسمى الوظيفي (للعرض بجانب الاسم)</span><select id="newUserJobTitle"></select></label>
+<div id="newUserJobTitleCustomWrap" class="hidden"><label><span>المسمى المخصص</span><input id="newUserJobTitleCustom" maxlength="100" placeholder="اكتب المسمى"></label></div>
 <label><span>رقم الهوية / الإقامة</span><input id="newUserNationalId" inputmode="numeric" maxlength="10"></label>
 <label><span>كلمة مرور مؤقتة (6–20 حرفًا/رقمًا)</span><input id="newUserPin" type="password" maxlength="20" autocomplete="current-password"></label>
-<label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="contractor">صاحب معدات / مقاول</option></select></label>
+<label><span>نوع الحساب</span><select id="newUserRole"><option value="supervisor">مشرف / مراقب موقع</option><option value="accountant">محاسب — كشف الحساب افتراضيًا</option><option value="contractor">صاحب معدات / مقاول</option></select></label>
 <label><span>موقع العمل (للمراقب)</span><select id="newUserSite"></select></label>
 <label><span>صاحب المعدات (للمقاول)</span><select id="newUserOwner"></select></label>
 <button id="createUserBtn" style="width:100%">إنشاء الحساب</button><p class="msg" id="createUserMsg"></p>
+<hr><label><span>تعديل مسمى حساب</span><select id="editTitleUser"></select></label>
+<label><span>المسمى الوظيفي</span><select id="editJobTitle"></select></label>
+<div id="editJobTitleCustomWrap" class="hidden"><label><span>المسمى المخصص</span><input id="editJobTitleCustom" maxlength="100" placeholder="اكتب المسمى"></label></div>
+<button id="saveJobTitleBtn" class="secondary" style="width:100%">حفظ المسمى</button><p class="msg" id="editJobTitleMsg"></p>
 <hr><label><span>إضافة موقع عمل</span><input id="newSiteName" placeholder="اسم الموقع"></label>
 <button id="addSiteBtn" class="secondary" style="width:100%">إضافة الموقع</button><p class="msg" id="siteMsg"></p>
 <hr><label><span>إعادة تعيين كلمة مرور لحساب</span><select id="resetPinUser"></select></label>
 <label><span>كلمة المرور الجديدة المؤقتة</span><input id="resetPinValue" type="password" maxlength="20" autocomplete="current-password"></label>
 <button id="resetPinBtn" class="secondary" style="width:100%">إعادة التعيين</button><p class="msg" id="resetPinMsg"></p></div>
 <div class="card" id="permCard"><h2 data-i18n="permissions">صلاحيات يمنحها صاحب الشركة</h2>
- <p class="muted" data-i18n="permHint">كل الأقسام مخفية عن أي موظف افتراضيًا، حتى المحاسب والموارد البشرية. صاحب الشركة وحده يمنح الصلاحية، فيظهر القسم الممنوح فقط.</p>
+ <p class="muted" data-i18n="permHint">كل الأقسام مخفية عن أي موظف افتراضيًا. المحاسب له كشف حساب أصحاب المعدات افتراضيًا فقط، وصاحب الشركة وحده يمنح أي قسم إضافي.</p>
  <label><span data-i18n="account">الحساب</span><select id="permUser"></select></label>
  <div id="permChecks" class="list"></div>
  <button id="savePermBtn" style="width:100%" data-i18n="savePermissions">حفظ الصلاحيات</button><p class="msg" id="permMsg"></p></div>

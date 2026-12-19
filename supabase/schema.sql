@@ -21,7 +21,7 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null check (length(trim(name)) > 0),
   job_title text not null default '' check (length(job_title) <= 100),
-  role text not null check (role in ('owner','supervisor','contractor')),
+  role text not null check (role in ('owner','supervisor','accountant','contractor')),
   national_id text not null unique check (national_id ~ '^[12][0-9]{9}$'),
   permissions text[] not null default '{}',
   site_id text references public.sites(id) on delete set null,
@@ -168,7 +168,7 @@ language sql stable security definer set search_path = public
 as $$
   select exists (
     select 1 from public.profiles
-    where id = auth.uid() and (role = 'owner' or p = any(permissions))
+    where id = auth.uid() and (role = 'owner' or (role = 'accountant' and p = 'statement') or p = any(permissions))
   )
 $$;
 
@@ -184,7 +184,7 @@ declare
 begin
   select * into me from public.profiles where id = auth.uid();
   if me.id is null then raise exception 'no profile'; end if;
-  can_money := me.role in ('owner','contractor') or 'report' = any(me.permissions) or 'owners' = any(me.permissions);
+  can_money := me.role in ('owner','accountant','contractor') or 'report' = any(me.permissions) or 'owners' = any(me.permissions) or 'statement' = any(me.permissions);
   can_drivers := me.role = 'owner' or 'drivers' = any(me.permissions);
 
   select jsonb_build_object(
@@ -196,7 +196,7 @@ begin
         'permissions', case when me.role='owner' or p.id=me.id then to_jsonb(p.permissions) else '[]'::jsonb end,
         'site_id',p.site_id,'owner_id',p.owner_id) order by p.name)
       from public.profiles p
-      where me.role='owner' or p.id=me.id or p.role in ('owner','supervisor')), '[]'::jsonb),
+      where me.role='owner' or p.id=me.id or p.role in ('owner','supervisor','accountant')), '[]'::jsonb),
     'sites', coalesce((select jsonb_agg(to_jsonb(s) order by s.name) from public.sites s), '[]'::jsonb),
     'owners', coalesce((select jsonb_agg(to_jsonb(o) order by o.name) from public.owners o
       where me.role <> 'contractor' or o.id = me.owner_id), '[]'::jsonb),
@@ -214,8 +214,9 @@ begin
         'created_at',l.created_at) order by l.work_date desc)
       from public.logs l join public.equipment e on e.id=l.equipment_id
       where (me.role='owner')
+         or (me.role='accountant' and l.approval_status='approved')
          or (me.role='contractor' and e.owner_id=me.owner_id)
-         or (me.role='supervisor' and (l.site_id=me.site_id or 'approvals'=any(me.permissions) or 'report'=any(me.permissions) or 'owners'=any(me.permissions)))), '[]'::jsonb),
+         or (me.role='supervisor' and (l.site_id=me.site_id or 'approvals'=any(me.permissions) or 'report'=any(me.permissions) or 'owners'=any(me.permissions) or 'statement'=any(me.permissions)))), '[]'::jsonb),
     'vehicles', case when can_drivers or me.role='supervisor'
       then coalesce((select jsonb_agg(to_jsonb(v) order by v.name) from public.vehicles v),'[]'::jsonb)
       else '[]'::jsonb end,
@@ -231,7 +232,7 @@ begin
       then coalesce((select jsonb_agg(to_jsonb(v) order by v.work_date desc) from public.violations v),'[]'::jsonb)
       else '[]'::jsonb end,
     'audit', case when me.role='owner' or 'approvals'=any(me.permissions)
-      then coalesce((select jsonb_agg(jsonb_build_object('id',a.id::text,'actor',a.actor,'action',a.action,'created_at',a.created_at)
+      then coalesce((select jsonb_agg(jsonb_build_object('id',a.id::text,'actor',a.actor,'actor_id',a.actor_id,'action',a.action,'created_at',a.created_at)
         order by a.created_at desc) from (select * from public.audit order by created_at desc limit 100) a),'[]'::jsonb)
       else '[]'::jsonb end,
     'logo', (select logo from public.company_profile where id=1),
@@ -272,11 +273,24 @@ begin
   -- صلاحيات يمنحها صاحب الشركة فقط
   for item in select * from jsonb_array_elements(coalesce(p_changes->'permissions','[]'::jsonb)) loop
     if me.role <> 'owner' then raise exception 'forbidden permissions'; end if;
-    update public.profiles set permissions = coalesce(
+    update public.profiles set permissions = case when role='accountant' then
+      (select array_agg(distinct x) from (
+        select x from jsonb_array_elements_text(item->'permissions') x
+         where x in ('owners','logs','report','statement','drivers','approvals')
+        union all select 'statement') granted)
+      else coalesce(
       (select array_agg(x) from jsonb_array_elements_text(item->'permissions') x
-       where x in ('owners','logs','report','drivers','approvals')), '{}')
+       where x in ('owners','logs','report','statement','drivers','approvals')), '{}') end
     where id=(item->>'id')::uuid and role <> 'owner';
     insert into public.audit(actor,actor_id,action) values (me.name,me.id,'تحديث صلاحيات حساب');
+  end loop;
+
+  -- المسمى الوظيفي للعرض فقط، يعدّله صاحب الشركة/مدير النظام؛ الصلاحيات من role/permissions
+  for item in select * from jsonb_array_elements(coalesce(p_changes->'job_titles','[]'::jsonb)) loop
+    if me.role <> 'owner' then raise exception 'forbidden job titles'; end if;
+    update public.profiles set job_title = left(trim(coalesce(item->>'job_title','')),100)
+    where id=(item->>'id')::uuid;
+    insert into public.audit(actor,actor_id,action) values (me.name,me.id,'تعديل مسمى حساب');
   end loop;
 
   -- كيانات يديرها صاحب الشركة فقط

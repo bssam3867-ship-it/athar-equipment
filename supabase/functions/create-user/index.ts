@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
     const fullName = String(b.full_name ?? "").trim();
     const jobTitle = String(b.job_title ?? "").trim();
     const nationalId = String(b.national_id ?? "").replace(/\s+/g, "");
-    const role = ["supervisor", "contractor"].includes(b.role) ? b.role : "";
+    const role = ["supervisor", "accountant", "contractor"].includes(b.role) ? b.role : "";
     if (!fullName || jobTitle.length > 100 || !/^[12]\d{9}$/.test(nationalId) || !role) {
       return json({ error: "راجع الاسم ورقم الهوية ونوع الحساب" }, 400);
     }
@@ -65,7 +65,8 @@ Deno.serve(async (req) => {
     const { error: pErr } = await admin.from("profiles").insert({
       id: created.user.id,
       name: fullName,
-      job_title: jobTitle,
+      job_title: jobTitle || (role === "accountant" ? "محاسب" : ""),
+      permissions: role === "accountant" ? ["statement"] : [],
       role,
       national_id: nationalId,
       site_id: siteId,
@@ -78,7 +79,7 @@ Deno.serve(async (req) => {
     await admin.from("audit").insert({
       actor: me.name,
       actor_id: user.id,
-      action: `إنشاء حساب ${role === "supervisor" ? "مشرف/مراقب" : "صاحب معدات"}: ${fullName}`,
+      action: `إنشاء حساب ${role === "supervisor" ? "مشرف/مراقب" : role === "accountant" ? "محاسب" : "صاحب معدات"}: ${fullName}`,
     });
     return json({ ok: true, id: created.user.id });
   } catch (e) {

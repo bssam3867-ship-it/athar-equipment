@@ -9,7 +9,7 @@ create table if not exists public.account_requests (
   kind text not null check (kind in ('create','reset')),
   full_name text not null default '' check (length(full_name) <= 120),
   national_id text not null check (national_id ~ '^[12][0-9]{9}$'),
-  requested_role text check (requested_role in ('supervisor','contractor')),
+  requested_role text check (requested_role in ('supervisor','accountant','contractor')),
   phone text not null default '' check (length(phone) <= 30),
   note text not null default '' check (length(note) <= 500),
   target_user_id uuid references public.profiles(id) on delete set null,
@@ -54,7 +54,7 @@ begin
 
   if p_kind = 'create' then
     if length(v_name) = 0 then raise exception 'name required'; end if;
-    if p_requested_role not in ('supervisor','contractor') then raise exception 'invalid role'; end if;
+    if p_requested_role not in ('supervisor','accountant','contractor') then raise exception 'invalid role'; end if;
     -- إن كان الحساب موجودًا أصلًا لا ننشئ طلبًا، والرد العام واحد حتى لا نكشف وجود الحساب.
     if v_target is not null then return true; end if;
     insert into public.account_requests(kind, full_name, national_id, requested_role, phone, note)
