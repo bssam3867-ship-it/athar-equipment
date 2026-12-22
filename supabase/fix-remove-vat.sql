@@ -18,7 +18,7 @@ begin
         else (case coalesce(l.billing_unit,e.billing_unit,'day')
                 when 'hour' then coalesce(l.regular_hours,l.hours,0)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate)
                 when 'month' then coalesce(l.unit_rate,e.unit_rate,l.daily_rate)/30
-                else coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
+                else (coalesce(l.regular_hours,l.hours,0)/8)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
              + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
       end as gross,
       coalesce(l.gravel_trips,0)*least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0))
@@ -95,7 +95,7 @@ begin
         else (case coalesce(l.billing_unit,e.billing_unit,'day')
                 when 'hour' then coalesce(l.regular_hours,l.hours,0)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate)
                 when 'month' then coalesce(l.unit_rate,e.unit_rate,l.daily_rate)/30
-                else coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
+                else (coalesce(l.regular_hours,l.hours,0)/8)*coalesce(l.unit_rate,e.unit_rate,l.daily_rate) end)
              + coalesce(l.overtime_hours,0)*(l.daily_rate/8)
       end as gross,
       coalesce(l.gravel_trips,0)*least(greatest(coalesce(l.gravel_material_price,0),0),greatest(coalesce(l.gravel_trip_price,120),0))
