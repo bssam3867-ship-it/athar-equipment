@@ -470,7 +470,7 @@ begin
     equipment_amount,material_amount,transport_amount,subtotal,vat_amount,total_amount,
     logs_count,gravel_trips,soil_trips,hours,updated_at)
   select id,entry_no,owner_id,supplier_name,week_start,week_end,payment_terms,
-    equipment_amount,material_amount,transport_amount,subtotal,subtotal*0.15,subtotal*1.15,
+    equipment_amount,material_amount,transport_amount,subtotal,0,subtotal,
     logs_count,gravel_trips,soil_trips,hours,now()
   from desired
   on conflict(owner_id, week_start) do update set
