@@ -82,6 +82,15 @@ en:{company:'Athar Al Tamayoz Contracting',logout:'Logout',loginSub:'Equipment s
 const t=k=>(I[lang]&&I[lang][k])||I.ar[k]||k;
 const money=n=>Number(n||0).toLocaleString('en-US',{maximumFractionDigits:2});
 const ownerById=id=>DB.owners.find(o=>o.id===id), eqById=id=>DB.equipment.find(e=>e.id===id), siteById=id=>DB.sites.find(s=>s.id===id), userById=id=>DB.users.find(u=>u.id===id);
+// تجميع المورد الواحد المسجل بأكثر من صيغة اسم (مثل: أبو أسد / أبو أسد الباكستاني، فارس الإنجاز / شركة فارس الإنجاز)
+// في إجمالي واحد وكارت واحد، من غير تغيير البيانات الأصلية.
+const OWNER_NAME_DESCRIPTORS=new Set(['الباكستاني','الباكستانيه','المصري','المصريه','السعودي','السعوديه','اليمني','اليمنيه','السوري','السوريه','الاردني','الاردنيه','السوداني','السودانيه','الهندي','الهنديه','البنغالي','البنغاليه','الفلبيني','الفلبينيه','النيبالي','النيباليه','الافغاني','الافغانيه','الاثيوبي','الاثيوبيه','التشادي','التشاديه','النيجيري','النيجيريه']);
+function normalizeOwnerName(name){return String(name||'').trim().replace(/[\u064B-\u0652\u0640]/g,'').replace(/[إأآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/\s+/g,' ');}
+function ownerGroupKey(name){let parts=normalizeOwnerName(name).split(' ').filter(Boolean);while(parts.length>1&&['شركه','مؤسسه','موسسه'].includes(parts[0]))parts.shift();while(parts.length>1&&OWNER_NAME_DESCRIPTORS.has(parts[parts.length-1]))parts.pop();return parts.join(' ');}
+function sameOwnerGroup(a,b){const ka=ownerGroupKey(a?.name||a),kb=ownerGroupKey(b?.name||b);return !!ka&&ka===kb;}
+function mergedOwnerIds(owner){if(!owner)return[];return DB.owners.filter(o=>sameOwnerGroup(o,owner)).map(o=>o.id);}
+function mergedOwnerName(owner){const names=DB.owners.filter(o=>sameOwnerGroup(o,owner)).map(o=>o.name);return names.sort((a,b)=>a.length-b.length)[0]||owner?.name||'';}
+function mergeOwnerGroups(groups){const map=new Map();(groups||[]).forEach(g=>{const key=ownerGroupKey(g.owner.name)+'\u0000'+(g.owner.separate?'1':'0');const m=map.get(key);if(!m){map.set(key,{...g,ownerIds:[g.owner.id],owner:{...g.owner,name:mergedOwnerName(g.owner)}});return;}m.ownerIds.push(g.owner.id);m.eqs=[...m.eqs,...g.eqs];['total','hours','idle','gravel','soil','tripAmount','materialAmount','transportAmount','ownerTripAmount'].forEach(k=>m[k]+=Number(g[k]||0));m.siteCounts=mergeSiteLogCounts([...(m.siteCounts||[]),...(g.siteCounts||[])]);m.sites=m.siteCounts.map(siteCountText);});return [...map.values()];}
 function audit(action){DB.audit.unshift({id:nid('aud'),actor:me?nameTitle(me):'—',actor_id:me?me.id:null,action,created_at:new Date().toISOString()});}
 function isOwner(){return me&&me.role==='owner';}
 function canManagePermissions(u=me){if(!u||u.role!=='owner')return false;if(typeof u.can_manage_permissions==='boolean')return u.can_manage_permissions;const n=String(u.name||'').trim(),title=String(u.job_title||'').trim();return (n==='بسام إبراهيم محمد خليل'&&title==='مدير النظام')||(n==='محمد مفرح محمد درويش'&&title==='صاحب الشركة');}
@@ -126,8 +135,8 @@ function logCalc(l,e=eqById(l.equipment_id)){
 function materialAccountRows(logs){
  const suppliers=new Map(),transporters=new Map();
  (logs||[]).forEach(l=>{const e=eqById(l.equipment_id),c=logCalc(l,e);if(!c.gravelTrips&&!c.soilTrips)return;
-  const sk=(c.supplier.id||'')+'\u0000'+c.supplier.name;const sup=suppliers.get(sk)||{id:c.supplier.id,name:c.supplier.name,payment_terms:paymentTerms(c.supplier.id),gravel:0,soil:0,materialAmount:0,logs:0};sup.gravel+=c.gravelTrips;sup.soil+=c.soilTrips;sup.materialAmount+=c.materialAmount;sup.logs++;suppliers.set(sk,sup);
-  const tk=c.transporter.type+'\u0000'+(c.transporter.id||'')+'\u0000'+c.transporter.name;const tr=transporters.get(tk)||{type:c.transporter.type,id:c.transporter.id,name:c.transporter.name,payment_terms:paymentTerms(c.transporter.id),gravel:0,soil:0,transportAmount:0,logs:0};tr.gravel+=c.gravelTrips;tr.soil+=c.soilTrips;tr.transportAmount+=c.transportAmount;tr.logs++;transporters.set(tk,tr);});
+  const sk=ownerGroupKey(c.supplier.name)||((c.supplier.id||'')+'\u0000'+c.supplier.name);const sup=suppliers.get(sk)||{id:c.supplier.id,name:mergedOwnerName(ownerById(c.supplier.id)||{name:c.supplier.name}),payment_terms:paymentTerms(c.supplier.id),gravel:0,soil:0,materialAmount:0,logs:0};sup.gravel+=c.gravelTrips;sup.soil+=c.soilTrips;sup.materialAmount+=c.materialAmount;sup.logs++;suppliers.set(sk,sup);
+  const tk=c.transporter.type+'\u0000'+(ownerGroupKey(c.transporter.name)||c.transporter.name);const tr=transporters.get(tk)||{type:c.transporter.type,id:c.transporter.id,name:mergedOwnerName(ownerById(c.transporter.id)||{name:c.transporter.name}),payment_terms:paymentTerms(c.transporter.id),gravel:0,soil:0,transportAmount:0,logs:0};tr.gravel+=c.gravelTrips;tr.soil+=c.soilTrips;tr.transportAmount+=c.transportAmount;tr.logs++;transporters.set(tk,tr);});
  return{materialAccounts:[...suppliers.values()],transportAccounts:[...transporters.values()]};}
 
 function weeklyEntryStatus(x){return iso(new Date())>x.week_end?'مستحق':'جارٍ';}
@@ -146,7 +155,8 @@ function computeWeeklyEntry(owner,weekStartIso){
 }
 function normalizeWeeklyEntry(x){const o=ownerById(x.owner_id);return {...x,supplier_name:x.supplier_name||o?.name||'',payment_terms:String(x.payment_terms||'').trim()||paymentTerms(o),equipment_amount:Number(x.equipment_amount||0),material_amount:Number(x.material_amount||0),transport_amount:Number(x.transport_amount||0),subtotal:Number(x.subtotal||0),vat_amount:0,total_amount:Number(x.subtotal||0),logs_count:Number(x.logs_count||0),gravel_trips:Number(x.gravel_trips||0),soil_trips:Number(x.soil_trips||0),hours:Number(x.hours||0)};}
 function weeklyEntriesInRange(range,ownerId=''){
- const owners=visibleOwners().filter(o=>!ownerId||o.id===ownerId);
+ const ownerFilterIds=ownerId?mergedOwnerIds(ownerById(ownerId)||{id:ownerId,name:''}):[];
+ const owners=visibleOwners().filter(o=>!ownerId||ownerFilterIds.includes(o.id)||o.id===ownerId);
  const overlaps=x=>x.week_start<=range.to&&x.week_end>=range.from;
  let rows=(DB.weeklyEntries||[]).map(normalizeWeeklyEntry).filter(x=>overlaps(x)&&owners.some(o=>o.id===x.owner_id));
  if(!rows.length){
@@ -154,7 +164,8 @@ function weeklyEntriesInRange(range,ownerId=''){
   while(d<=end){weeks.add(iso(d));d=addDays(d,7);}
   rows=owners.flatMap(o=>[...weeks].map(w=>computeWeeklyEntry(o,w)));
  }
- return rows.sort((a,b)=>a.week_start.localeCompare(b.week_start)||a.supplier_name.localeCompare(b.supplier_name));
+ const merged=new Map();rows.forEach(x=>{const key=ownerGroupKey(x.supplier_name)+'\u0000'+x.week_start+'\u0000'+x.week_end;const m=merged.get(key);if(!m){merged.set(key,{...x,supplier_name:mergedOwnerName(ownerById(x.owner_id)||{name:x.supplier_name})});return;}['equipment_amount','material_amount','transport_amount','subtotal','total_amount','logs_count','gravel_trips','soil_trips','hours'].forEach(k=>m[k]=Number(m[k]||0)+Number(x[k]||0));});
+ return [...merged.values()].sort((a,b)=>a.week_start.localeCompare(b.week_start)||a.supplier_name.localeCompare(b.supplier_name));
 }
 function weeklyEntriesHTML(range,ownerId='',onlyActive=true){
  let rows=weeklyEntriesInRange(range,ownerId);if(onlyActive)rows=rows.filter(x=>x.logs_count>0||x.subtotal!==0);
@@ -190,10 +201,11 @@ function reportData(range){
    const siteCounts=mergeSiteLogCounts(eqs.flatMap(x=>x.siteCounts));
    return {owner:o,eqs,total:eqs.reduce((s,x)=>s+x.amount,0),hours:eqs.reduce((s,x)=>s+x.hours,0),idle:eqs.reduce((s,x)=>s+x.idle,0),gravel:eqs.reduce((s,x)=>s+x.gravel,0),soil:eqs.reduce((s,x)=>s+x.soil,0),tripAmount:eqs.reduce((s,x)=>s+x.tripAmount,0),materialAmount:eqs.reduce((s,x)=>s+x.materialAmount,0),transportAmount:eqs.reduce((s,x)=>s+x.transportAmount,0),ownerTripAmount:eqs.reduce((s,x)=>s+x.ownerTripAmount,0),siteCounts,sites:siteCounts.map(siteCountText)};
  }).filter(g=>g.eqs.length);
- const main=groups.filter(g=>!g.owner.separate), sep=groups.filter(g=>g.owner.separate);
+ const mergedGroups=mergeOwnerGroups(groups);
+ const main=mergedGroups.filter(g=>!g.owner.separate), sep=mergedGroups.filter(g=>g.owner.separate);
  const sum=a=>a.reduce((s,g)=>s+g.total,0);
  const externalMaterialAmount=logs.reduce((s,l)=>s+logCalc(l).externalMaterialAmount,0),externalTransportAmount=logs.reduce((s,l)=>s+logCalc(l).externalTransportAmount,0);
- return {groups,main,sep,mainTotal:sum(main),sepTotal:sum(sep),ownersTotal:sum(groups),externalMaterialAmount,externalTransportAmount,grand:sum(groups)+externalMaterialAmount+externalTransportAmount,logsCount:logs.length,siteCounts:siteLogCounts(logs),...materialAccountRows(logs)};
+ return {groups:mergedGroups,main,sep,mainTotal:sum(main),sepTotal:sum(sep),ownersTotal:sum(mergedGroups),externalMaterialAmount,externalTransportAmount,grand:sum(mergedGroups)+externalMaterialAmount+externalTransportAmount,logsCount:logs.length,siteCounts:siteLogCounts(logs),...materialAccountRows(logs)};
 }
 function applyLang(){
  document.documentElement.lang=lang;document.documentElement.dir=lang==='ar'?'rtl':'ltr';
@@ -358,7 +370,7 @@ function renderProjects(){
 function bindGoto(){document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>showTab(b.dataset.goto));}
 function renderOwners(){
  const q=($('eqSearch').value||'').trim(),ownF=$('eqOwnershipFilter')?.value||'';
- const totals={};reportData().groups.forEach(g=>totals[g.owner.id]=g);
+ const totals={};reportData().groups.forEach(g=>(g.ownerIds||[g.owner.id]).forEach(id=>totals[id]=g));
  $('ownersList').innerHTML=visibleOwners().map(o=>{
    const eqs=DB.equipment.filter(e=>e.owner_id===o.id).filter(e=>(!ownF||eqOwnership(e)===ownF)&&(!q||e.name.includes(q)||o.name.includes(q)||String(e.plate_serial||'').includes(q)));
    if(q&&!eqs.length)return '';
@@ -369,7 +381,7 @@ function renderOwners(){
    ${isOwner()&&acct?`<div class="muted">${t('account')}: ${esc(nameTitle(acct))} · ${esc(acct.national_id)}</div>`:''}
    ${eqs.map(e=>{const dup=DB.equipment.filter(x=>x.owner_id===o.id&&x.name===e.name).length;const cnt=logCountFor(e.id);const sites=[...new Set(logsInRange(periodRange()).filter(l=>l.equipment_id===e.id).map(l=>siteById(l.site_id)?.name||'—'))];return `<div>⚙ ${esc(e.name)}${repeatBadge(Math.max(dup,cnt))} <span class="chip ${eqOwnership(e)==='company'?'chip-approved':'chip-pending'}">${eqOwnership(e)==='company'?'ملك الشركة':'مستأجرة'}</span> <span class="chip">${{working:'تعمل',maintenance:'في الصيانة',stopped:'متوقفة بالموقع'}[e.equipment_status||'working']}</span><br><span class="muted">اللوحة/التسلسلي: ${esc(e.plate_serial||'—')} · العقد: ${{driver:'شامل السائق',driver:'شامل السائق',equipment_only:'معدة فقط'}[e.contract_type||'driver']} · العداد: ${money(e.current_meter||0)}</span>${canSeeMoney()?`<br>${money(e.unit_rate??e.daily_rate)} ${t('sar')} / ${{hour:'ساعة',day:'يوم',month:'شهر'}[e.billing_unit||'day']} · الإضافي تلقائي ${money(overtimeRateFor(e.daily_rate))} ${t('sar')}/ساعة (سعر اليوم ÷ 8)`:''}${sites.length?`<br><span class="muted">${t('site')}: ${esc(sites.join('، '))}</span>`:''}${(isOwner()||hasPerm('owners'))?`<div class="row" style="margin-top:6px"><button class="secondary" data-edit-eq="${e.id}">تعديل المعدة</button></div>`:''}</div>`;}).join('')||`<div class="muted">${t('noData')}</div>`}
    ${hasPerm('statement')?`<div class="row" style="margin-top:6px"><button class="secondary" data-statement-owner="${o.id}">🧾 ${t('statement')}</button></div>`:''}
-   ${canSeeMoney()?`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(o.name)}</span><strong>${money(totals[o.id]?.total||0)} ${t('sar')}</strong><small>${money(totals[o.id]?.hours||0)} ${t('hours')} · ${money((totals[o.id]?.hours||0)/8)} ${t('days')}${totals[o.id]?.sites?.length?` · ${t('site')}: ${esc(totals[o.id].sites.join('، '))}`:''}</small></div>`:''}</div>`;
+   ${canSeeMoney()?`<div class="owner-total-box"><span>${t('ownerPeriodTotal')} — ${esc(totals[o.id]?.owner?.name||o.name)}</span><strong>${money(totals[o.id]?.total||0)} ${t('sar')}</strong><small>${money(totals[o.id]?.hours||0)} ${t('hours')} · ${money((totals[o.id]?.hours||0)/8)} ${t('days')}${totals[o.id]?.sites?.length?` · ${t('site')}: ${esc(totals[o.id].sites.join('، '))}`:''}</small></div>`:''}</div>`;
  }).join('')||`<div class="empty-state">${t('noData')}</div>`;
  $('newEqOwner').innerHTML=visibleOwners().map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('');
  $('eqPresets').innerHTML=Object.keys(PRESETS).map(n=>`<option value="${esc(n)}">`).join('');
@@ -508,7 +520,8 @@ function statementData(ownerId){
  const owner=isContractor()?statementOwner():(visibleOwners().find(o=>o.id===ownerId)||statementOwner());
  if(!owner)return {owner:null,rows:[],total:0,vat:0,totalWithVat:0,gross:0,tripAmount:0,materialAmount:0,transportAmount:0,materialCredit:0,transportCredit:0,materialAccounts:[],transportAccounts:[],gravel:0,soil:0,hours:0,days:0,range:statementRange()};
  const r=statementRange();
- const eqs=DB.equipment.filter(e=>e.owner_id===owner.id);
+ const ownerIds=mergedOwnerIds(owner);
+ const eqs=DB.equipment.filter(e=>ownerIds.includes(e.owner_id));
  const eqIds=new Set(eqs.map(e=>e.id));
  const logs=DB.logs.filter(l=>eqIds.has(l.equipment_id)&&l.approval_status==='approved'&&l.work_date>=r.from&&l.work_date<=r.to&&(!stmtProjectId||l.site_id===stmtProjectId))
    .sort((a,b)=>a.work_date.localeCompare(b.work_date)||String(eqById(a.equipment_id)?.name||'').localeCompare(String(eqById(b.equipment_id)?.name||'')));
@@ -518,13 +531,13 @@ function statementData(ownerId){
  const rows=logs.map(l=>{const e=eqById(l.equipment_id);const hours=Number(l.hours||0);const c=logCalc(l,e);
    return {date:l.work_date,equipment:e?.name||l.equipment_name||'',count:Math.max(countByEq[l.equipment_id]||1,dupByName[e?.name]||1),site:siteById(l.site_id)?.name||'—',hours,days:hours/8,overtime:c.overtime,overtimeRate:c.overtimeRate,overtimeAmount:c.overtimeAmount,downtime:c.downtime,gravel:c.gravelTrips,soil:c.soilTrips,rate:c.rate,gross:c.gross,tripAmount:c.tripAmount,materialAmount:c.materialAmount,transportAmount:c.transportAmount,ownerTripAmount:c.ownerTripAmount,supplier:c.supplier,transporter:c.transporter,amount:c.net};});
  const allApproved=DB.logs.filter(l=>l.approval_status==='approved'&&l.work_date>=r.from&&l.work_date<=r.to&&(!stmtProjectId||l.site_id===stmtProjectId));
- const isOwnerParty=(id,name)=>id===owner.id||(!id&&name===owner.name);
+ const isOwnerParty=(id,name)=>ownerIds.includes(id)||sameOwnerGroup(name,owner);
  const materialLogs=allApproved.filter(l=>{const c=logCalc(l);return (c.gravelTrips||c.soilTrips)&&isOwnerParty(c.supplier.id,c.supplier.name);});
  const transportLogs=allApproved.filter(l=>{const c=logCalc(l);return (c.gravelTrips||c.soilTrips)&&isOwnerParty(c.transporter.id,c.transporter.name);});
- const materialCredit=materialLogs.filter(l=>(eqById(l.equipment_id)?.owner_id||l.equipment_owner_id)!==owner.id).reduce((sum,l)=>sum+logCalc(l).materialAmount,0);
- const transportCredit=transportLogs.filter(l=>(eqById(l.equipment_id)?.owner_id||l.equipment_owner_id)!==owner.id).reduce((sum,l)=>sum+logCalc(l).transportAmount,0);
+ const materialCredit=materialLogs.filter(l=>!ownerIds.includes(eqById(l.equipment_id)?.owner_id||l.equipment_owner_id)).reduce((sum,l)=>sum+logCalc(l).materialAmount,0);
+ const transportCredit=transportLogs.filter(l=>!ownerIds.includes(eqById(l.equipment_id)?.owner_id||l.equipment_owner_id)).reduce((sum,l)=>sum+logCalc(l).transportAmount,0);
  const hours=rows.reduce((sum,x)=>sum+x.hours,0),equipmentTotal=rows.reduce((sum,x)=>sum+x.amount,0),total=equipmentTotal+materialCredit+transportCredit;
- return {owner,rows,equipmentTotal,materialCredit,transportCredit,total,vat:0,totalWithVat:total,gross:rows.reduce((sum,x)=>sum+x.gross,0),tripAmount:rows.reduce((sum,x)=>sum+x.tripAmount,0),materialAmount:rows.reduce((sum,x)=>sum+x.materialAmount,0),transportAmount:rows.reduce((sum,x)=>sum+x.transportAmount,0),materialAccounts:materialAccountRows(materialLogs).materialAccounts,transportAccounts:materialAccountRows(transportLogs).transportAccounts,gravel:rows.reduce((sum,x)=>sum+x.gravel,0),soil:rows.reduce((sum,x)=>sum+x.soil,0),hours,days:hours/8,range:r,projectId:stmtProjectId};
+ return {owner:{...owner,name:mergedOwnerName(owner)},ownerIds,rows,equipmentTotal,materialCredit,transportCredit,total,vat:0,totalWithVat:total,gross:rows.reduce((sum,x)=>sum+x.gross,0),tripAmount:rows.reduce((sum,x)=>sum+x.tripAmount,0),materialAmount:rows.reduce((sum,x)=>sum+x.materialAmount,0),transportAmount:rows.reduce((sum,x)=>sum+x.transportAmount,0),materialAccounts:materialAccountRows(materialLogs).materialAccounts,transportAccounts:materialAccountRows(transportLogs).transportAccounts,gravel:rows.reduce((sum,x)=>sum+x.gravel,0),soil:rows.reduce((sum,x)=>sum+x.soil,0),hours,days:hours/8,range:r,projectId:stmtProjectId};
 }
 function statementHTML(){
  const d=statementData();
